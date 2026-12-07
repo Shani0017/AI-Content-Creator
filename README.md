@@ -75,7 +75,7 @@ On the Create page, **Several ideas at once** lets you write a list of ideas, ch
 |---|---|
 | Math & Puzzles | Word problems explained step by step with their own animated drawing (a clock at the real time, N people shaking hands, a lake filling with lily pads, doors, trains...). Built-in templates are always correct; the AI option writes new ones and double-checks them. |
 | Satisfying Balls | About 77 physics simulations. Every video is audited so collisions are real and it ends when everything is done. |
-| Music Balls | Balls that play public-domain songs on xylophones, bells, glass bowls, drums, bricks and pads, each with its own look. |
+| Music Balls | Balls that play 60 public-domain songs on 11 instrument stages (xylophone, bells, glass bowls, drums, bricks, pads and more), each with its own look. |
 | Story & Facts | You give a topic, the AI writes an original script, the app voices it with big keywords on screen. |
 | From a reference link | Paste a link. The app studies its pace, colours, length and topic, then makes a **new, original** video in the closest style - automatically. |
 

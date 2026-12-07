@@ -56,3 +56,16 @@ def add_log(kind: str, item: str) -> None:
         d.setdefault("log_" + kind, []).append(item)
         FILE.parent.mkdir(parents=True, exist_ok=True)
         FILE.write_text(json.dumps(d), encoding="utf-8")
+
+
+def rotate(kind: str, options: list, rng):
+    """pick from `options`: never-used ones first, then the least recently used half - so the same one never comes twice in a row. Remembers the pick."""
+    log = seen_list(kind)
+    last = {x: i for i, x in enumerate(log)}
+    fresh = [o for o in options if o not in last]
+    if not fresh:
+        old = sorted(options, key=lambda o: last[o])
+        fresh = old[:max(1, len(old) // 2)]
+    pick = rng.choice(fresh)
+    add_log(kind, pick)
+    return pick

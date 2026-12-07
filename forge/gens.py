@@ -26,20 +26,20 @@ def _out(out_dir: Path, title: str, ext=".mp4") -> Path:
 
 # ------------------------------------------------------------------ catalog for the UI
 def catalog():
-    import sims_a, sims_b, sims_c, sims_d, sims_e, sims_f, sims_h, sims_i
+    import sims_a, sims_b, sims_c, sims_d, sims_e, sims_f, songs, stage
     balls = []
     for mod in (sims_a, sims_b, sims_c, sims_d, sims_e, sims_f):
         for cls in getattr(mod, "BATCH_" + mod.__name__[-1].upper()):
             balls.append({"id": f"{mod.__name__}.{cls.__name__}", "name": getattr(cls, "TITLE", cls.__name__).title(), "sub": getattr(cls, "SUB", "")})
     return {
         "balls": balls,
-        "songs": list(sims_i.SONGS),
-        "scenes": [{"id": k, "name": v[1].split(" - ")[0].replace("{s}", "").strip()} for k, v in sims_i.CLASSES.items()],
+        "songs": songs.NAMES,
+        "scenes": [{"id": k, "name": v[0].TITLE.title()} for k, v in stage.SCENES.items()],
         "math_families": [f.__name__[2:] for f in families.FAMILIES],
         "themes": list(renderer.THEMES),
         "ray_shapes": [x[0] for x in __import__("rays").SHAPES],
         "lineups": list(LINEUPS),
-        "piano_songs": list(sims_h.SONGS),
+        "piano_songs": songs.NAMES,
         "story_series": json.loads((Path(__file__).with_name("story_series.json")).read_text(encoding="utf-8")),
     }
 
@@ -70,9 +70,12 @@ def _pick_sims(hint: str, pool: list, k: int = 3) -> list:
     return best
 
 
+BALL_HOOKS = ["WAIT FOR 100%", "CAN IT CLEAR EVERYTHING?", "WATCH TILL THE LAST ONE", "HOW LONG WILL IT TAKE?", "THE ENDING IS SO CLEAN", "TURN YOUR SOUND ON"]
+
+
 def balls(params, out_dir, progress):
     import importlib
-    import audit2, core
+    import audit2, core, fx
     import sims_a, sims_b, sims_c, sims_d, sims_e, sims_f  # noqa: F401
     count = int(params.get("count", 1))
     chosen = params.get("sims") or []
@@ -82,24 +85,24 @@ def balls(params, out_dir, progress):
         for cls in getattr(m, "BATCH_" + mod[-1].upper()):
             if not chosen or f"{mod}.{cls.__name__}" in chosen:
                 pool.append(cls)
-    history_log = history.seen_list("balls")
     rng = random.Random(params.get("seed") or time.time())
     matched = _pick_sims(params.get("hint", ""), pool) if (not chosen and params.get("hint")) else []
+    names = {c.__name__: c for c in pool}
+    auto = [n for n in names if n != "MarbleRun"] or list(names)
     out = []
     for k in range(count):
         if matched:
             cls = matched[k % len(matched)]
         elif chosen:
             cls = pool[k % len(pool)]
-        else:                                           # least-used simulation first (random among equals): batches and later runs do not repeat
-            cnt = {c.__name__: history_log.count(c.__name__) for c in pool}
-            low = min(cnt.values())
-            cls = rng.choice([c for c in pool if cnt[c.__name__] == low])
+        else:                                           # least recently used simulation: batches and later runs do not repeat
+            cls = names[history.rotate("balls", auto, rng)]
+        theme = history.rotate("balls_theme", fx.THEME_NAMES, rng)
         for _ in range(12):
             seed = rng.randint(1, 10 ** 6)
-            attrs = {"SEED": seed}
+            attrs = {"SEED": seed, "THEME": theme, "HOOK": rng.choice(BALL_HOOKS)}
             if params.get("bg"):
-                attrs["BG"] = tuple(int(v) for v in params["bg"])
+                attrs["TINT"] = tuple(int(v) for v in params["bg"])
             C = type(cls.__name__ + "_s", (cls,), attrs)
             progress((k + 0.1) / count, f"Checking physics ({cls.__name__})")
             name, length, issues, _ = audit2.audit(C)
@@ -111,8 +114,6 @@ def balls(params, out_dir, progress):
         p = _out(out_dir, title)
         progress((k + 0.3) / count, f"Rendering {p.stem}")
         core.run(C, p)
-        history.add_log("balls", cls.__name__)
-        history_log.append(cls.__name__)
         out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
@@ -120,54 +121,39 @@ def balls(params, out_dir, progress):
 
 # ------------------------------------------------------------------ music
 def music(params, out_dir, progress):
-    import audit2, core, sims_i
+    import audit2, core, songs as lib, stage
     count = int(params.get("count", 1))
-    songs = params.get("songs") or list(sims_i.SONGS)
-    scenes = params.get("scenes")
-    if not scenes:                                      # reference given: choose the scene that matches its description
-        hint = f"{params.get('topic', '')} {(params.get('style') or {}).get('hook', '')}".lower()
-        for key, sc in (("xylophone", "xylo"), ("piano", "xylo"), ("drum", "drum"), ("bell", "bell"), ("glass", "glass"),
-                        ("brick", "brick"), ("bounc", "pads"), ("ball", "pads"), ("marble", "pads")):
+    songs = [x for x in (params.get("songs") or []) if x in lib.LIBRARY] or lib.NAMES
+    scenes = [x for x in (params.get("scenes") or []) if x in stage.SCENES]
+    if not scenes:                                      # the description names an instrument: use that stage ("balls" alone does not count)
+        hint = f"{params.get('topic') or ''} {(params.get('style') or {}).get('hook') or ''}".lower()
+        for key, sc in (("xylophone", "xylo"), ("drum", "drum"), ("bell", "bell"), ("glass", "glass"), ("brick", "brick"), ("harp", "strings"),
+                        ("chime", "chimes"), ("stair", "stairs"), ("cannon", "cannon"), ("orbit", "orbit"), ("neon", "pads")):
             if key in hint:
                 scenes = [sc]
                 break
-    scenes = scenes or list(sims_i.ORDER)
+    scenes = scenes or stage.ORDER
     rng = random.Random(params.get("seed") or time.time())
-    theme_hue = params.get("hue")
-    made = history.seen("music")
     out = []
     for k in range(count):
-        combos = [(sc, so) for sc in scenes for so in songs]
-        fresh = [c for c in combos if f"{c[0]}:{c[1]}" not in made]
-        kind, song = rng.choice(fresh or combos)       # a scene + song pair is never made twice until every pair has been
-        C, title, th = sims_i.themed(kind, song, rng.randint(0, 9999))
-        if theme_hue is not None:
-            th["hue"] = float(theme_hue)
-        if params.get("bg"):
-            C.BG = tuple(int(v) for v in params["bg"])
+        kind = history.rotate("music_scene", scenes, rng)      # stage and song rotate separately, least recently used first
+        song = history.rotate("music_song", songs, rng)
+        hue = float(params["hue"]) if params.get("hue") is not None else None
+        attrs = {}
         if params.get("duration"):
-            C.TARGET = float(min(60, max(20, params["duration"])))
-        if params.get("pace") == "fast":
-            C.STEPS = [x * 0.85 for x in C.STEPS]
-        elif params.get("pace") == "slow":
-            C.STEPS = [x * 1.2 for x in C.STEPS]
-        sims_i.activate(th)
-        ok = False
-        for seed in range(3, 12):
-            C.SEED = seed
-            progress((k + 0.1) / count, f"Checking physics ({song})")
-            name, length, issues, _ = audit2.audit(C)
-            if not issues:
-                ok = True
-                break
-        if not ok:
-            continue
-        sims_i.activate(th)
-        p = _out(out_dir, title)
+            attrs["TARGET"] = float(min(60, max(20, params["duration"])))
+        if params.get("pace") in ("fast", "slow"):
+            attrs["SPEED_MUL"] = 1.18 if params["pace"] == "fast" else 0.84
+        if params.get("bg"):
+            attrs["TINT"] = tuple(int(v) for v in params["bg"])
+        C = stage.music(kind, song, rng, hue=hue, **attrs)
+        progress((k + 0.1) / count, f"Checking timing ({song})")
+        issues = [x for x in audit2.audit(C)[2] if not (("TARGET" in attrs or "SPEED_MUL" in attrs) and x.startswith("length"))]
+        if issues:
+            raise RuntimeError(f"{song}: " + ", ".join(issues))
+        p = _out(out_dir, stage.SCENES[kind][1].format(s=song) + " - Satisfying ASMR #shorts")
         progress((k + 0.3) / count, f"Rendering {song}")
         core.run(C, p)
-        history.add("music", f"{kind}:{song}")
-        made.add(f"{kind}:{song}")
         out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
@@ -306,7 +292,8 @@ def rays(params, out_dir, progress):
     out = []
     for k in range(count):
         for _ in range(50):
-            v = R.variant(rng, rng.choice(shapes) if shapes else None)
+            shape = rng.choice(shapes) if shapes else history.rotate("rays_shape", [x[0] for x in R.SHAPES], rng)
+            v = R.variant(rng, shape, history.rotate("rays_theme", ["space", "neon", "aurora", "royal", "ocean", "steel"], rng))
             if R.key(v) not in done:
                 break
         title = f"Rays Bouncing In A {v['name']} {v['title']} - Satisfying ASMR #shorts"
@@ -340,7 +327,7 @@ BATTLE_TITLES = {
 
 
 def battle(params, out_dir, progress):
-    import audit2, core, sims_g
+    import audit2, battle, core, fx
     count = int(params.get("count", 1))
     kinds = params.get("lineups") or list(LINEUPS)
     rng = random.Random(params.get("seed") or time.time())
@@ -350,8 +337,10 @@ def battle(params, out_dir, progress):
         kind = kinds[k % len(kinds)]
         teams = LINEUPS[kind][:]
         rng.shuffle(teams)
-        for _ in range(30):
-            C = type("ShootingBattle", (sims_g.ShootingBattle,), {"TEAMS": teams, "SEED": rng.randint(1, 10 ** 6)})
+        arena = history.rotate("battle_arena", list(battle.ARENAS), rng)
+        theme = history.rotate("battle_theme", fx.THEME_NAMES, rng)
+        for _ in range(30):                              # re-rolled only when the physics audit fails (length / collisions), never for who wins
+            C = battle.make(teams, rng.randint(1, 10 ** 6), arena, theme)
             progress((k + 0.1) / count, f"Checking the battle ({kind})")
             name, length, issues, _ = audit2.audit(C)
             if not issues:
@@ -372,28 +361,22 @@ def battle(params, out_dir, progress):
 
 # ------------------------------------------------------------------ piano balls (every note is a ball that lands on its key)
 def piano(params, out_dir, progress):
-    import audit2, core, sims_h
+    import audit2, core, songs as lib, stage
     count = int(params.get("count", 1))
-    songs = params.get("songs") or list(sims_h.SONGS)
+    songs = [x for x in (params.get("songs") or []) if x in lib.LIBRARY] or lib.NAMES
     rng = random.Random(params.get("seed") or time.time())
-    made = history.seen("piano")
     out = []
     for k in range(count):
-        fresh = [x for x in songs if x not in made] or songs
-        name = rng.choice(fresh)
-        for seed in (3, 4, 5, 6, 7):
-            C = sims_h.song(name, seed)
-            progress((k + 0.1) / count, f"Checking timing ({name})")
-            _, length, issues, _ = audit2.audit(C)
-            if not issues:
-                break
-        else:
-            continue
+        name = history.rotate("piano_song", songs, rng)
+        design = history.rotate("piano_design", stage.PIANOS, rng)
+        C = stage.piano(name, design, rng)
+        progress((k + 0.1) / count, f"Checking timing ({name})")
+        issues = audit2.audit(C)[2]
+        if issues:
+            raise RuntimeError(f"{name}: " + ", ".join(issues))
         p = _out(out_dir, f"Guess The Song - {name} Played By Falling Balls #shorts")
         progress((k + 0.3) / count, f"Rendering {name}")
         core.run(C, p)
-        history.add("piano", name)
-        made.add(name)
         out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out

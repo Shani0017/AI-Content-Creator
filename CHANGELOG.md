@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0
+- **All the video styles look and sound much better** (same cards, same options): themed animated backgrounds, glow, finale moments, richer sound and steady, even loudness.
+- **Satisfying Balls**: every simulation has the new look, ball trails, shockwaves and layered sound.
+- **Country Battle**: 4 arenas, bigger glossy flags with health rings, knock-out feed, countries-left counter, final duel zoom and a winner show.
+- **Music Balls**: 11 different instrument stages, so videos no longer look alike. Fixed: Brick Rain failing on Yankee Doodle.
+- **Piano Balls**: 15 piano designs instead of one.
+- **Music and Piano**: 60 public-domain songs (was 23).
+- **Rays**: new glass and light effects, 24 vessel shapes, a finale.
+- The app takes turns between songs, looks and arenas instead of repeating them.
+- Videos take about 2 to 3 times longer to make than before.
+
 ## 1.6.0
 - New style: **Rays** - rays of light bounce inside a glass vessel (1, then 10, then 100 rays), 16 vessel shapes, new colours and counts every time.
 - New style: **Country Battle** - flag balls shoot it out until one country is left (World, Asia, Southeast Asia, Football line-ups).

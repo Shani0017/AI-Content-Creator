@@ -1,114 +1,57 @@
-"""RAYS IN A CONTAINER: parallel rays fall into a flared vessel and are reflected by its walls (true specular reflection on a
-polyline approximation of the curve, up to 60 bounces each). Nothing is scripted: every line you see is a traced ray.
-Sets of 1 -> 2 -> 5 -> ... -> 100 rays, each ray its own colour, marimba/bell plinks on the bounces."""
-import colorsys
-import io
+"""RAYS IN A CONTAINER: parallel rays fall into a glass vessel and are reflected by its walls (true specular reflection on a
+polyline approximation of the wall, up to 60 bounces each). Nothing is scripted: every line you see is a traced ray.
+Three stages - 1, 10, 100 rays (sometimes a 300 bonus) - with glowing light, bounce sparks and a final picture."""
 import math
-import os
 import random
-import subprocess
-from pathlib import Path
 
 import numpy as np
-import soundfile as sf
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-W, H, FPS, SR = 1080, 1920, 30, 44100
-FFMPEG = os.environ.get("FORGE_FFMPEG", "ffmpeg")
-_FONT = Path(__file__).resolve().parents[2] / "assets" / "fonts" / "Poppins-SemiBold.ttf"
+import fx
+
+W, H, FPS = fx.W, fx.H, fx.FPS
 PENT = [0, 2, 4, 7, 9]
+CX = 540.0
+YTOP, Y0, YC = 520.0, 560.0, 1370.0
 
 
 def pent(i, base=57):
     return base + 12 * (i // 5) + PENT[i % 5]
 
 
-def fnt(size, bold=True):
-    """loaded from memory, so the font file is never locked (the updater must be able to replace it)"""
-    try:
-        return ImageFont.truetype(io.BytesIO(_FONT.read_bytes()), size)
-    except Exception:
-        return ImageFont.truetype("arialbd.ttf", size)
-
-
-def hsv(h, s=1.0, v=1.0):
-    r, g, b = colorsys.hsv_to_rgb(h % 1.0, s, v)
-    return (r * 255, g * 255, b * 255)
-
-
-def midi_hz(m):
-    return 440.0 * 2 ** ((m - 69) / 12)
-
-
-class VideoOut:
-    def __init__(self, tmp_path):
-        self.tmp = str(tmp_path)
-        self.p = subprocess.Popen([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-                                   "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-g", "30", self.tmp],
-                                  stdin=subprocess.PIPE, creationflags=0x08000000 if os.name == "nt" else 0)
-
-    def write(self, buf):
-        self.p.stdin.write(np.clip(buf, 0, 255).astype(np.uint8).tobytes())
-
-    def finish(self, wav_path, out_path):
-        self.p.stdin.close()
-        self.p.wait()
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", self.tmp, "-i", str(wav_path), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                        "-shortest", "-movflags", "+faststart", str(out_path)], check=True, creationflags=0x08000000 if os.name == "nt" else 0)
-        Path(self.tmp).unlink(missing_ok=True)
-
-
-class Audio:
-    def __init__(self, seconds):
-        self.n = int((seconds + 1.5) * SR)
-        self.L = np.zeros(self.n, np.float32)
-        self.R = np.zeros(self.n, np.float32)
-
-    def _put(self, t, s, pan=0.0, vol=1.0):
-        i = int(t * SR)
-        if i < 0 or i >= self.n:
-            return
-        s = s[: self.n - i] * vol
-        self.L[i:i + len(s)] += s * (1 - max(pan, 0) * 0.6)
-        self.R[i:i + len(s)] += s * (1 + min(pan, 0) * 0.6)
-
-    def note(self, t, freq, vol=0.35, dur=1.6, timbre="bell", pan=0.0):
-        n = int(dur * SR)
-        x = np.arange(n) / SR
-        if timbre == "bell":
-            s = (np.sin(2 * np.pi * freq * x) + 0.5 * np.sin(2 * np.pi * freq * 2.76 * x) * np.exp(-x * 5) + 0.25 * np.sin(2 * np.pi * freq * 5.4 * x) * np.exp(-x * 9))
-            env = np.exp(-x * 3.2)
-        else:
-            s = np.sin(2 * np.pi * freq * x) + 0.45 * np.sin(2 * np.pi * freq * 4 * x) * np.exp(-x * 14)
-            env = np.exp(-x * 5.5)
-        a = np.minimum(x / 0.004, 1)
-        self._put(t, (s * env * a).astype(np.float32), pan, vol)
-
-    def save(self, path):
-        m = max(np.abs(self.L).max(), np.abs(self.R).max(), 1e-6)
-        sf.write(str(path), np.stack([self.L, self.R], 1) / m * 0.85, SR)
-
-
-CX = 540.0
-STOPS = [(0.0, (40, 200, 255)), (0.33, (120, 70, 255)), (0.66, (255, 60, 170)), (1.0, (255, 160, 40))]
-
-
-def grad(f, stops=STOPS):
-    for (a, ca), (b, cb) in zip(stops, stops[1:]):
-        if f <= b:
-            u = (f - a) / (b - a)
-            return tuple(int(ca[k] * (1 - u) + cb[k] * u) for k in range(3))
-    return stops[-1][1]
-
-
-def boundary(Wt, rb, p, ytop, yc):
-    ys = np.linspace(ytop, yc, 160)
-    w = rb + (Wt - rb) * ((yc - ys) / (yc - ytop)) ** p
+def boundary(v):
+    """the wall as one polyline: top-left -> bottom -> top-right (open top)"""
+    Wt, rb, p, form = v["Wt"], v["rb"], v["p"], v.get("form", "flare")
+    if form == "bowl":                                          # round bottom, straight shoulders
+        th = np.linspace(math.pi, 0, 120)
+        left = np.c_[np.full(30, CX - Wt), np.linspace(YTOP, YC - Wt * 0.55, 30)]
+        arc = np.c_[CX + Wt * np.cos(th), YC - Wt * 0.55 + Wt * np.sin(th) * 0.86]
+        return np.vstack([left, arc[1:-1], left[::-1] * [-1, 1] + [2 * CX, 0]])
+    ys = np.linspace(YTOP, YC, 160)
+    u = (YC - ys) / (YC - YTOP)                                  # 1 at the rim, 0 at the bottom
+    if form == "wavy":
+        w = rb + (Wt - rb) * u ** 0.8 + 34 * np.sin(u * math.pi * p * 2)
+    elif form == "belly":                                       # narrow neck, round belly
+        w = np.interp(u, [0, 0.12, 0.35, 0.62, 0.8, 1], [rb, Wt, Wt * 0.92, rb * 1.15, rb * 1.1, Wt * 0.8])
+        w = np.convolve(np.pad(w, 8, "edge"), np.ones(17) / 17, "valid")
+    elif form == "facet":                                       # cut crystal: flat faces
+        w = np.interp(u, [0, 0.25, 0.55, 1], [rb, Wt * 0.86, Wt * 0.62, Wt])
+    else:
+        w = rb + (Wt - rb) * u ** p
     left = np.c_[CX - w, ys]
-    th = np.linspace(math.pi, 0, 40)
-    bulb = np.c_[CX + rb * np.cos(th), yc + rb * np.sin(th)]
     right = np.c_[CX + w[::-1], ys[::-1]]
-    return np.vstack([left, bulb[1:-1], right])
+    if form == "facet":
+        bottom = np.array([[CX, YC + rb * 0.9]])
+    else:
+        th = np.linspace(math.pi, 0, 40)
+        bottom = np.c_[CX + w[-1] * np.cos(th), YC + w[-1] * np.sin(th) * min(1.0, 110 / max(1.0, w[-1]))][1:-1]
+    return np.vstack([left, bottom, right])
+
+
+def half_width(poly, y):
+    left = poly[: len(poly) // 2]
+    k = int(np.argmin(np.abs(left[:, 1] - y)))
+    return CX - left[k, 0]
 
 
 def trace(poly, starts, maxlen=4200.0, maxb=60):
@@ -157,127 +100,248 @@ def trace(poly, starts, maxlen=4200.0, maxb=60):
     return [np.array(x) for x in pts], exited
 
 
-def render(v, out):
-    poly = boundary(v["Wt"], v["rb"], v["p"], 520.0, 1330.0)
-    counts = v["counts"]
-    gap = 0.35
-    FT = 960.0
-    raw = []
-    for n in counts:
-        y0 = 560.0
-        w_y0 = v["rb"] + (v["Wt"] - v["rb"]) * ((1330 - y0) / (1330 - 520)) ** v["p"]
-        xs = np.linspace(CX - w_y0 + 6, CX + w_y0 - 6, n) if n > 1 else np.array([CX - w_y0 * 0.37])
-        starts = np.c_[xs, np.full(n, y0)]
-        paths_, exited = trace(poly, starts)
-        cum = [np.r_[0, np.cumsum(np.hypot(*np.diff(pp, axis=0).T))] for pp in paths_]
-        cutmax = max((c[-2] if e_ else c[-1]) for c, e_ in zip(cum, exited))     # when the last ray has left the funnel
-        raw.append((n, paths_, exited, cum, cutmax))
-    # one common ray speed: the whole reel lasts about target_len seconds (sets overlap: the next starts as the last ray of the previous left)
-    tl = float(v.get("target_len", 66.0))
-    sp = (sum(r[4] for r in raw) + raw[-1][4] * 0 + FT) / max(1.0, tl - gap * len(raw) - 0.6)
-    sp = max(sp, float(v.get("min_speed", 180.0)))
-    phases = []
-    t0 = 0.5
-    for n, paths_, exited, cum, cutmax in raw:
-        L = max(c[-1] for c in cum)
-        phases.append(dict(n=n, paths=paths_, cum=cum, exit=exited, sp=sp, t0=t0, t1=t0 + L / sp, cutmax=cutmax,
-                           cols=[tuple(int(c) for c in hsv((i * 0.61803398875 + 0.11 * len(phases) + v.get("hue0", 0.0)) % 1.0, v.get("sat", 0.8), 1.0)) for i in range(n)]))   # every ray has its own colour
-        t0 += cutmax / sp + gap                 # the next set starts as soon as this one has left: it overlaps the fade-out
-    total = max(ph["t0"] + (ph["cutmax"] + FT) / ph["sp"] for ph in phases) + 0.6
-    nF = int(total * FPS)
-    ev = []
-    for ph in phases:
-        keep = max(1, ph["n"] // 18)
-        for i, (pp, cc) in enumerate(zip(ph["paths"], ph["cum"])):
-            if i % keep:
-                continue
-            for k in range(1, len(pp) - 1):
-                ev.append((ph["t0"] + cc[k] / ph["sp"], float(pp[k, 0]), i))
-    au = Audio(total)
-    bins = {}
-    for tt, x, i in ev:
-        b = int(tt * 40)
-        bins[b] = bins.get(b, 0) + 1
-        if bins[b] > 2:
-            continue
-        q = min(14, max(0, int((x - (CX - v["Wt"])) / (2 * v["Wt"]) * 15)))
-        au.note(tt, midi_hz(pent(q, 62) + 12), 0.03, 0.3, "marimba" if i % 3 else "bell", pan=(x - CX) / v["Wt"] * 0.5)
-    wav = out.with_suffix(".wav")
-    au.save(wav)
-    vid = VideoOut(out.with_suffix(".tmp.mp4"))
-    f_t = fnt(44)
-    base = Image.new("RGB", (W, H), v["bg"])
-    bd = ImageDraw.Draw(base)
-    bd.line([tuple(p) for p in poly[:200]] , fill=(255, 255, 255), width=4)
-    bd.line([tuple(p) for p in poly[199:]], fill=(255, 255, 255), width=4)
-    cur = -1
-    canvas = None
-    lastd = None
+def glass(bg, poly, th):
+    """the vessel: tinted body, thick glass wall with bright edges, side reflections, rim and a pool of light under it"""
+    d = ImageDraw.Draw(bg, "RGBA")
+    pts = [tuple(p) for p in poly]
+    lo = float(poly[:, 1].max())
+    wr = CX - poly[0, 0]
+    for k in range(10, 0, -1):
+        d.ellipse((CX - 34 * k - 60, lo + 36 - 5 * k, CX + 34 * k + 60, lo + 36 + 5 * k), fill=th["acc"] + (7,))
+    d.polygon(pts, fill=(150, 190, 255, 16))
+    n = len(poly)
 
-    def at(cc, pp, dist):
-        k = int(np.searchsorted(cc, dist, "right")) - 1
-        k = min(max(k, 0), len(pp) - 2)
+    def off(dx):                                                # the wall moved towards the middle (+) or outwards (-)
+        return [(x + dx * (1 if i < n / 2 else -1), y) for i, (x, y) in enumerate(pts)]
+    d.line(off(-6), fill=(170, 205, 255, 46), width=26, joint="curve")
+    d.line(off(-17), fill=(225, 240, 255, 190), width=4, joint="curve")
+    d.line(pts, fill=(235, 246, 255, 235), width=4, joint="curve")
+    d.line(off(9), fill=th["acc"] + (70,), width=3, joint="curve")
+    q = n // 2
+    for a, b, dx, al, wd in ((0.04, 0.55, 26, 90, 10), (0.62, 0.78, 26, 70, 8), (0.10, 0.40, 46, 40, 4)):
+        d.line([(x + dx, y) for x, y in pts[int(a * q):int(b * q)]], fill=(255, 255, 255, al), width=wd)
+        d.line([(x - dx * 0.8, y) for x, y in pts[n - int(b * q):n - int(a * q)]], fill=(255, 255, 255, al // 2), width=wd)
+    d.ellipse((CX - wr - 18, YTOP - 30, CX + wr + 18, YTOP + 30), outline=(235, 246, 255, 200), width=5)
+    d.ellipse((CX - wr - 4, YTOP - 19, CX + wr + 4, YTOP + 19), outline=th["acc"] + (130,), width=3)
+    return bg
+
+
+class _Stage:
+    def __init__(self, n, poly, v, si, dur):
+        w = half_width(poly, Y0)
+        if n > 1:
+            xs = np.linspace(CX - w + 8, CX + w - 8, n)
+        else:                                                # the single ray: launch it from the spot that bounces the most
+            cand = np.linspace(CX - w * 0.9, CX - w * 0.05, 60)
+            tr = trace(poly, np.c_[cand, np.full(60, Y0)], maxlen=v.get("maxlen", 5200.0))[0]
+            xs = cand[[max(range(60), key=lambda i: len(tr[i]))]]
+        self.n = n
+        self.paths, self.exit = trace(poly, np.c_[xs, np.full(n, Y0)], maxlen=v.get("maxlen", 5200.0))
+        self.cum = [np.r_[0, np.cumsum(np.hypot(*np.diff(pp, axis=0).T))] for pp in self.paths]
+        self.cut = [c[-2] if e else c[-1] for c, e in zip(self.cum, self.exit)]       # where it leaves the glass (or ends)
+        self.sp = max(self.cut) / dur
+        self.dur = dur
+        hue = v.get("hue0", 0.0)
+        self.cols = [tuple(int(c) for c in fx_hsv(hue + (i / n if n > 12 else i * 0.618) + 0.13 * si, v.get("sat", 0.8))) for i in range(n)]
+        self.layers = [Image.new("RGB", (W, H)) for _ in range(min(4, n))]            # separate layers add up where rays cross
+        self.draws = [ImageDraw.Draw(x) for x in self.layers]
+        self.done = [0.0] * n
+        self.k = [1] * n
+        self.width = 5 if n <= 3 else (4 if n <= 12 else (2 if n <= 120 else 1))
+        self.bright = 0.9 if n <= 12 else (0.55 if n <= 120 else 0.4)
+
+    def at(self, i, dist):
+        cc, pp = self.cum[i], self.paths[i]
+        k = min(max(int(np.searchsorted(cc, dist, "right")) - 1, 0), len(pp) - 2)
         u = (dist - cc[k]) / max(cc[k + 1] - cc[k], 1e-6)
-        return pp[k] * (1 - u) + pp[k + 1] * u, k
+        return (float(pp[k, 0] * (1 - u) + pp[k + 1, 0] * u), float(pp[k, 1] * (1 - u) + pp[k + 1, 1] * u))
 
-    base_rgba = base.convert("RGBA")
-    for f in range(nF):
-        t = f / FPS
-        started = [ph for ph in phases if ph["t0"] <= t]
-        ph_cur = started[-1] if started else phases[0]
-        ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        od = ImageDraw.Draw(ov)
-        for ph in started:                                        # all sets that are still on screen (older ones are fading out)
-            dnow = max(0.0, (t - ph["t0"]) * ph["sp"])
-            if dnow > ph["cutmax"] + FT:
+    def poly_between(self, i, a, b):
+        cc, pp = self.cum[i], self.paths[i]
+        ka, kb = int(np.searchsorted(cc, a, "right")), int(np.searchsorted(cc, b, "left"))
+        return [self.at(i, a)] + [(float(x), float(y)) for x, y in pp[ka:kb]] + [self.at(i, b)]
+
+    def advance(self, dist):
+        """extend every trail to `dist` along its path; returns the wall hits made in this step"""
+        hits = []
+        for i in range(self.n):
+            end = min(dist, self.cut[i])
+            if end <= self.done[i] + 0.5:
                 continue
-            wid = 4 if ph["n"] <= 3 else (3 if ph["n"] <= 30 else (2 if ph["n"] <= 120 else 1))
-            for i, (pp, cc) in enumerate(zip(ph["paths"], ph["cum"])):
-                cut = cc[-2] if ph["exit"][i] else cc[-1]            # where the ray leaves the funnel (or where it ends)
-                fade = 1.0 if dnow <= cut else max(0.0, 1.0 - (dnow - cut) / FT)
-                if fade <= 0.0:
+            c = self.bright
+            if self.n > 40:                                  # older bounces are dimmer: colour by age
+                c *= 1.0 - 0.45 * self.done[i] / max(1.0, self.cut[i])
+            self.draws[i % len(self.draws)].line(self.poly_between(i, self.done[i], end), fill=fx.shade(self.cols[i], c), width=self.width, joint="curve")
+            while self.k[i] < len(self.paths[i]) - 1 and self.cum[i][self.k[i]] <= end:
+                pt = self.paths[i][self.k[i]]
+                hits.append((float(pt[0]), float(pt[1]), i, float(self.cum[i][self.k[i]]) / self.sp))
+                self.k[i] += 1
+            self.done[i] = end
+        return hits
+
+    def light(self):
+        img = self.layers[0]
+        for x in self.layers[1:]:
+            img = ImageChops.add(img, x)
+        return img
+
+
+def fx_hsv(h, s):
+    import colorsys
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, s, 1.0)
+    return (r * 255, g * 255, b * 255)
+
+
+DURS = {3: (13.0, 17.0, 23.0), 4: (11.0, 13.0, 17.0, 17.0)}
+
+
+def render(v, out):
+    th = fx.theme(v.get("theme", "space"))
+    poly = boundary(v)
+    counts = v["counts"]
+    durs = DURS[len(counts)]
+    rng = random.Random(v["hue0"])
+    bg = fx.Background(th, int(v["hue0"] * 1000) + 1)
+    bg.base = glass(bg.base, poly, th)
+    stages = [_Stage(n, poly, v, i, durs[i]) for i, n in enumerate(counts)]
+    starts, t = [], 0.6
+    for st in stages:
+        starts.append(t)
+        t += st.dur + 0.9
+    final_at, total = t + 0.1, t + 6.5
+    au = fx.Mix(total)
+    au.pad(38, total, 0.016)
+    for si, t0 in enumerate(starts):
+        au.whoosh(max(0, t0 - 0.35), 0.7, 0.13, si + 3)
+        for j, m in enumerate((62, 69, 74, 78)[: 2 + si]):
+            au.note(t0 + 0.06 * j, m + 2 * si, "vibes", 0.12, (j - 1.5) / 3, 0.45)
+    au.riser(final_at - 2.5, 2.5, 0.08)
+    au.fanfare(final_at, 62, "glass", 0.16)
+    tmp, wav = out.with_suffix(".tmp.mp4"), out.with_suffix(".wav")
+    vid = fx.Video(tmp)
+    sparks, flashes, bins, bounces = [], [], {}, 0
+    cam = fx.Camera()
+    final_light = None
+    shown = []
+    for f in range(int(total * FPS)):
+        now = f / FPS
+        img = bg.frame(now)
+        si = max([i for i, t0 in enumerate(starts) if t0 <= now] or [0])
+        st, t0 = stages[si], starts[si]
+        light = Image.new("RGB", (W, H))
+        if now < final_at:
+            hits = st.advance(max(0.0, now - t0) * st.sp)
+            shown.append(len(hits))
+            bounces += len(hits)
+            keep = max(1, st.n // 24)
+            for x, y, i, dt in hits:
+                te = t0 + dt                                  # the exact moment this ray reaches the wall
+                if i % keep == 0:
+                    b = int(te * 30)
+                    bins[b] = bins.get(b, 0) + 1
+                    if bins[b] <= 2:
+                        hh = max(0.0, min(1.0, (YC + 100 - y) / 900))
+                        au.note(te, pent(int(hh * 12), 62) + 12, "glass" if i % 3 else "musicbox", 0.16 if st.n == 1 else 0.07, (x - CX) / v["Wt"] * 0.7, 0.35)
+                        au.tick(te, 0.05, (x - CX) / v["Wt"] * 0.7, 1.5, i % 11 + 1)
+                if st.n <= 12 or rng.random() < 60 / (len(hits) + 60) * 0.5:
+                    flashes.append((x, y, now, st.cols[i]))
+                    for _ in range(7 if st.n <= 12 else 2):
+                        a, s_ = rng.uniform(0, 6.283), rng.uniform(80, 360)
+                        sparks.append([x, y, math.cos(a) * s_, math.sin(a) * s_, 0.45, st.cols[i]])
+            fade = 1.0
+            if si and now - t0 < 0.9:                          # the previous set fades away under the new one
+                prev = stages[si - 1].light()
+                k = 1 - (now - t0) / 0.9
+                light = ImageChops.add(light, prev.point(lambda q: int(q * k)))
+            nxt = starts[si] + st.dur + 0.9
+            light = ImageChops.add(light, st.light())
+            ld = ImageDraw.Draw(light)
+            dist = max(0.0, now - t0) * st.sp
+            for i in range(st.n):                              # bright heads: where each ray is right now
+                if st.n > 120 and i % 3:
                     continue
-                c = ph["cols"][i]
-                d1 = min(dnow, cc[-1])
-                d1c = min(d1, cut)
-                if d1c > 0:
-                    b_, k1 = at(cc, pp, d1c)
-                    pts = [tuple(pp[k]) for k in range(0, k1 + 1)] + [tuple(b_)]
-                    od.line(pts, fill=c + (int(255 * fade),), width=wid)
-                if ph["exit"][i] and d1 > cut:
-                    qs = np.linspace(cut, d1, 10)
-                    for q0, q1 in zip(qs[:-1], qs[1:]):
-                        al = max(0.0, 1.0 - (0.5 * (q0 + q1) - cut) / 800.0) * fade
-                        pa, _ = at(cc, pp, q0)
-                        pb, _ = at(cc, pp, q1)
-                        od.line((pa[0], pa[1], pb[0], pb[1]), fill=c + (int(255 * al),), width=wid)
-                if ph["n"] <= 30 and d1 < cc[-1]:
-                    hp, _ = at(cc, pp, d1)
-                    od.ellipse((hp[0] - 7, hp[1] - 7, hp[0] + 7, hp[1] + 7), fill=c + (int(255 * (fade if d1 > cut else 1.0)),))
-        img = Image.alpha_composite(base_rgba, ov).convert("RGB")
-        d = ImageDraw.Draw(img)
-        d.text((W / 2, 150), f"RAYS: {ph_cur['n']}", font=f_t, fill=(255, 255, 255), anchor="mm")
-        vid.write(np.asarray(img))
-    vid.finish(wav, out)
-    wav.unlink(missing_ok=True)
-    return sum(counts)
+                end = min(dist, st.cum[i][-1])
+                if dist > st.cum[i][-1] or end <= 1:
+                    continue
+                tail = 190 if st.n <= 12 else 80
+                ld.line(st.poly_between(i, max(0.0, end - tail), end), fill=fx.mix(st.cols[i], (255, 255, 255), 0.35), width=st.width + (2 if st.n <= 12 else 0), joint="curve")
+                if st.n <= 12:
+                    x, y = st.at(i, end)
+                    ld.ellipse((x - 10, y - 10, x + 10, y + 10), fill=(255, 255, 255))
+        else:                                                   # finale: all the light together, breathing
+            if final_light is None:
+                final_light = stages[-1].light()
+                for k_, other in zip((0.35, 0.5), stages[:2]):
+                    final_light = ImageChops.add(final_light, other.light().point(lambda q: int(q * k_)))
+                cam.punch(0.05, 6)
+            u = now - final_at
+            k = min(0.98, 0.75 + u * 0.25) + 0.08 * math.sin(u * 4)
+            light = final_light.point(lambda q: int(min(255, q * k)))
+            ld = ImageDraw.Draw(light)
+        for x, y, t1, col in flashes:
+            a = 1 - (now - t1) / 0.3
+            if a > 0:
+                rr = 8 + 40 * (1 - a)
+                ld.ellipse((x - rr, y - rr, x + rr, y + rr), outline=fx.shade(col, a), width=3)
+                ld.ellipse((x - 7 * a, y - 7 * a, x + 7 * a, y + 7 * a), fill=(255, 255, 255))
+        flashes = [q for q in flashes if now - q[2] < 0.3][-90:]
+        for q in sparks:
+            q[0] += q[2] / FPS
+            q[1] += q[3] / FPS
+            q[3] += 500 / FPS
+            q[4] -= 1 / FPS
+            if q[4] > 0:
+                ld.line((q[0] - q[2] * 0.03, q[1] - q[3] * 0.03, q[0], q[1]), fill=fx.shade(q[5], min(1.0, q[4] / 0.3)), width=3)
+        sparks = [q for q in sparks if q[4] > 0][-420:]
+        halo = light.reduce(8).filter(ImageFilter.GaussianBlur(2.5)).resize((W, H), Image.BILINEAR)
+        img = ImageChops.add(ImageChops.add(img, halo, 0.8), light)
+        img = cam.apply(img)
+        _titles(ImageDraw.Draw(img, "RGBA"), th, v, counts, si, now - t0, bounces, now - final_at)
+        vid.write(img)
+    vid.close()
+    au.save(wav, total)
+    fx.mux(tmp, wav, out)
+    return total
+
+
+def _titles(d, th, v, counts, si, since, bounces, final):
+    n = counts[si]
+    if final < 0:
+        pop = 1 + 0.35 * max(0.0, 1 - since / 0.3) if since >= 0 else 1
+        fx.text(d, f"{n} RAY" + ("S" if n > 1 else ""), 170, int(112 * pop), maxw=W - 80)
+        sub = ["WATCH ONE BEAM OF LIGHT", "NOW TEN AT ONCE", "NOW ONE HUNDRED", "BONUS: THREE HUNDRED"][si]
+        fx.pill(d, sub, 295, 34, th["acc"])
+    else:
+        fx.text(d, "EVERY LINE IS REAL", 170, 84)
+        fx.pill(d, f"{sum(counts)} RAYS  \u2022  {bounces:,} BOUNCES", 295, 38, (255, 224, 90))
+    gap = 220
+    x0 = W / 2 - gap * (len(counts) - 1) / 2                      # stage tracker 1 - 10 - 100
+    for i, c in enumerate(counts):
+        x = x0 + i * gap
+        if i:
+            d.line((x - gap + 56, 1640, x - 56, 1640), fill=th["acc"] + (255,) if i <= si or final >= 0 else (110, 120, 150, 255), width=6)
+        on = i <= si or final >= 0
+        d.ellipse((x - 54, 1586, x + 54, 1694), fill=th["acc"] + (255,) if on else (20, 22, 36, 255), outline=(255, 255, 255, 255) if i == si and final < 0 else (120, 130, 160, 255), width=6)
+        d.text((x, 1640), str(c), font=fx.font(46 if c < 100 else 38), fill=(8, 10, 20) if on else (170, 175, 195), anchor="mm")
+    fx.text(d, f"BOUNCES  {bounces:,}", 1766, 46)
+    fx.text(d, v["name"].upper() + " GLASS", 1830, 30, (190, 200, 225), heavy=False)
 
 
 # ------------------------------------------------------------------ random variants (the app never makes the same one twice)
 SHAPES = [("Funnel", 360, 82, 2.2), ("Vase", 400, 110, 1.5), ("Tulip", 330, 70, 2.6), ("Goblet", 420, 95, 1.9), ("Trumpet", 380, 60, 2.9),
           ("Bell", 340, 120, 1.4), ("Flask", 300, 130, 1.7), ("Horn", 410, 75, 2.4), ("Chalice", 330, 100, 2.0), ("Urn", 390, 115, 1.6),
-          ("Cup", 310, 90, 1.8), ("Jar", 350, 125, 1.3), ("Cone", 430, 55, 3.0), ("Bowl", 440, 130, 1.2), ("Lantern", 320, 85, 2.3), ("Pitcher", 370, 105, 1.7)]
-SEQS = [[1, 2, 5, 10, 15, 20, 30, 50, 100], [2, 4, 8, 15, 25, 40, 70, 120, 200], [1, 3, 6, 12, 24, 48, 96], [1, 5, 10, 25, 50, 100, 150],
-        [3, 6, 12, 20, 35, 60, 100, 160], [1, 2, 4, 8, 16, 32, 64, 128], [1, 2, 3, 5, 8, 13, 21, 34, 55, 89], [5, 10, 20, 40, 80, 160, 320],
-        [1, 4, 9, 16, 25, 36, 49, 64, 81, 100], [2, 3, 5, 7, 11, 13, 17, 19, 23], [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], [1, 10, 50, 100, 200, 300]]
-BGS = [(14, 14, 14), (8, 10, 22), (20, 8, 24), (6, 18, 22), (22, 12, 8), (10, 10, 30), (4, 20, 14), (24, 6, 12), (12, 12, 26), (18, 14, 6)]
+          ("Cup", 310, 90, 1.8), ("Jar", 350, 125, 1.3), ("Cone", 430, 55, 3.0), ("Bowl", 440, 130, 1.2), ("Lantern", 320, 85, 2.3), ("Pitcher", 370, 105, 1.7),
+          ("Round Bowl", 390, 100, 1.5), ("Fish Bowl", 330, 90, 1.5), ("Wave", 380, 110, 2.0), ("Ripple", 400, 100, 3.0),
+          ("Hourglass", 390, 120, 1.5), ("Potion", 350, 130, 1.5), ("Crystal", 400, 120, 1.5), ("Prism", 360, 90, 1.5)]
+FORMS = {"Round Bowl": "bowl", "Fish Bowl": "bowl", "Wave": "wavy", "Ripple": "wavy", "Hourglass": "belly", "Potion": "belly", "Crystal": "facet", "Prism": "facet"}
+SEQS = [[1, 10, 100], [1, 10, 100], [1, 10, 100], [1, 10, 100, 300]]
 
 
-def variant(rng, shape=None):
+def variant(rng, shape=None, theme=None):
     name, wt, rb, p = next((s for s in SHAPES if s[0] == shape), None) or rng.choice(SHAPES)
     seq = rng.choice(SEQS)
-    return dict(name=name, Wt=wt + rng.randint(-25, 25), rb=rb + rng.randint(-10, 10), p=round(p + rng.uniform(-0.25, 0.25), 2), counts=seq,
-                target_len=rng.choice([60, 64, 68, 72, 76]), bg=rng.choice(BGS), hue0=round(rng.random(), 2), sat=rng.choice([0.65, 0.75, 0.85, 0.95]),
+    return dict(name=name, form=FORMS.get(name, "flare"), Wt=wt + rng.randint(-25, 25), rb=rb + rng.randint(-10, 10), p=round(p + rng.uniform(-0.25, 0.25), 2),
+                counts=seq, hue0=round(rng.random(), 2), sat=rng.choice([0.65, 0.75, 0.85]), theme=theme or rng.choice(["space", "neon", "aurora", "royal", "ocean", "steel"]),
                 title=f"{seq[0]} To {seq[-1]}")
 
 
