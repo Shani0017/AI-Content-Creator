@@ -8,7 +8,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import gens, llm, paths, reference, settings, speech
+from . import ff, gens, llm, paths, reference, settings, speech
 
 JOBS: dict = {}
 _Q: "queue.Queue" = queue.Queue()
@@ -78,6 +78,7 @@ def _run(job):
         job["recipe"] = recipe
         job["message"] = "Analysis ready - choose what to make"
         return []
+    ff.check_disk()
     return gens.GENERATORS[kind](params, out_dir, cb)
 
 
@@ -105,9 +106,10 @@ def worker():
                 job["message"] = f"Finished - {len(files)} video{'s' if len(files) != 1 else ''}" if files else "Finished"
         except Exception as e:
             job["state"] = "error"
-            job["error"] = str(e)[:400]
-            job["message"] = "Failed"
+            job["error"] = str(e)[:600]
+            step, job["message"] = job["message"], "Failed"
             job["log"].append(traceback.format_exc()[-1200:])
+            ff.log(f"job {job['kind']} failed at {job['progress']:.0%} ({step})\n{traceback.format_exc()[-3000:]}")
 
 
 def start():

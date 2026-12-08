@@ -16,7 +16,7 @@ import subprocess
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from . import paths, scenes, speech
+from . import ff, paths, scenes, speech
 
 W, H, FPS = 1080, 1920, 30
 HEAD, GAP, TAIL = 0.5, 0.28, 1.3
@@ -66,7 +66,10 @@ def font(size, bold=True):
         try:
             _fonts[k] = ImageFont.truetype(io.BytesIO(Path(f).read_bytes()), size)   # from memory: the font file stays unlocked so updates can replace it
         except Exception:
-            _fonts[k] = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", size)
+            try:
+                _fonts[k] = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", size)
+            except Exception:
+                _fonts[k] = ImageFont.load_default(size)
     return _fonts[k]
 
 
@@ -549,10 +552,8 @@ def render(spec, out_path, theme=None, voice=None, speed=1.04, progress=None, bp
     say(0.35, "Rendering frames")
     nframes = int(total * FPS)
     tmp_v = paths.CACHE / f"_frames_{os.getpid()}.mp4"
-    ff = subprocess.Popen([paths.FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-                           "-an", "-c:v", "libx264", "-crf", "19", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(tmp_v)], stdin=subprocess.PIPE)
-    for fi in range(nframes):
-        now = fi / FPS
+
+    def frame(now):
         fr = bg.copy()
         if scene and now < cta_t:
             bi = max((q["i"] for q in plans if q["t0"] <= now), default=0)
@@ -603,14 +604,25 @@ def render(spec, out_path, theme=None, voice=None, speed=1.04, progress=None, bp
                 spr = caption(ch, now)
                 fr.paste(spr, (int((W - spr.width) / 2), 1318), spr)
                 break
-        ff.stdin.write(fr.tobytes())
-        if fi % 60 == 0:
-            say(0.35 + 0.6 * fi / nframes, f"Rendering {fi}/{nframes}")
-    ff.stdin.close()
-    ff.wait()
+        return fr
+
+    for safe in (False, True):                     # if ffmpeg dies, try once more with lighter settings
+        try:
+            enc = ff.Pipe([paths.FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+                           "-an", *ff.h264(19, safe), "-pix_fmt", "yuv420p", str(tmp_v)])
+            for fi in range(nframes):
+                enc.write(frame(fi / FPS).tobytes())
+                if fi % 60 == 0:
+                    say(0.35 + 0.6 * fi / nframes, f"Rendering {fi}/{nframes}")
+            enc.close()
+            break
+        except ff.FFmpegError:
+            if safe:
+                raise
+            say(0.35, "Video encoder stopped - trying again with lighter settings")
     say(0.97, "Finishing")
-    subprocess.run([paths.FFMPEG, "-v", "error", "-y", "-i", str(tmp_v), "-i", str(wav_path), "-c:v", "copy", "-af",
-                    "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out_path)], check=True)
+    ff.run([paths.FFMPEG, "-v", "error", "-y", "-i", str(tmp_v), "-i", str(wav_path), "-c:v", "copy", "-af",
+            "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out_path)])
     say(1.0, "Done")
     return total
 

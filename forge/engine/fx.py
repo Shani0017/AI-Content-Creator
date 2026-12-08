@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
+from forge import ff
+
 W, H, FPS, SR = 1080, 1920, 30, 44100
 FFMPEG = os.environ.get("FORGE_FFMPEG", "ffmpeg")
 _FONTS = Path(__file__).resolve().parents[2] / "assets" / "fonts"
@@ -474,16 +476,15 @@ class Mix:
 class Video:
     def __init__(self, tmp, crf=20):
         self.tmp = Path(tmp)
-        self.p = subprocess.Popen([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-an",
+        self.p = ff.Pipe([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-an",
                                    "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-maxrate", "12M", "-bufsize", "24M",
-                                   "-pix_fmt", "yuv420p", "-g", "60", str(self.tmp)], stdin=subprocess.PIPE, creationflags=ffflags())
+                                   "-pix_fmt", "yuv420p", "-g", "60", str(self.tmp)], creationflags=ffflags())
 
     def write(self, img):
-        self.p.stdin.write(img.tobytes())
+        self.p.write(img.tobytes())
 
     def close(self):
-        self.p.stdin.close()
-        self.p.wait()
+        self.p.close()
 
 
 def loudness(path):
@@ -504,15 +505,15 @@ def mux(video, wav, out, target=-14.0):
     norm = Path(str(wav) + ".n.wav")
     for limit in (0.79, 0.6, 0.45, 0.36):
         for _ in range(3):                               # the limiter eats a little level: correct and repeat
-            subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(wav), "-af",
+            ff.run([FFMPEG, "-v", "error", "-y", "-i", str(wav), "-af",
                             f"volume={gain:.2f}dB,aresample=176400,alimiter=limit={limit}:attack=2:release=60:level=false,aresample={SR}", str(norm)],
-                           check=True, creationflags=ffflags())
+                   creationflags=ffflags())
             got, _p = loudness(norm)
             if got is None or abs(got - target) < 0.4:
                 break
             gain += target - got
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(video), "-i", str(norm), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                        "-shortest", "-movflags", "+faststart", str(out)], check=True, creationflags=ffflags())
+        ff.run([FFMPEG, "-v", "error", "-y", "-i", str(video), "-i", str(norm), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                        "-shortest", "-movflags", "+faststart", str(out)], creationflags=ffflags())
         _l, peak = loudness(out)
         if peak is None or peak <= -0.5:
             break

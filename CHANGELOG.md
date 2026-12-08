@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.2
+- **Fixed: videos failing with "Broken pipe".** If the video encoder stops, Math & Puzzles and the other narrated videos now try once more with lighter settings.
+- If a video still fails, the message now says why, and details are saved in `ffmpeg_error.log` in the app folder (send that file if you need help).
+- The app now warns you before starting if there is less than 1 GB of free disk space.
+
 ## 1.7.1
 - **Library: Delete all videos** - one button removes every video and its cover image. It asks first and shows how many and how big.
 - Each video in the Library also has its own trash button.

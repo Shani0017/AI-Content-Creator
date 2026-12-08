@@ -6,3 +6,4 @@ models/
 output/
 settings.json
 .update_tmp/
+ffmpeg_error.log
