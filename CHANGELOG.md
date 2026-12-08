@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.3
+- **Fixed: several ideas gave videos with the same headline.** Each idea now gets its own video, and the queue shows what every idea was turned into.
+- Pasting a list into "Several ideas at once" makes one row per line; commas in one box mean one idea per video.
+- Limits: only Story (and Math with your AI model) writes about any idea. The other styles use built-in content, so an idea they have nothing for gets a different video, and the queue says so. Interview Questions ignores idea text.
+
 ## 1.7.2
 - **Fixed: videos failing with "Broken pipe".** If the video encoder stops, Math & Puzzles and the other narrated videos now try once more with lighter settings.
 - If a video still fails, the message now says why, and details are saved in `ffmpeg_error.log` in the app folder (send that file if you need help).

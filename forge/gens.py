@@ -26,6 +26,42 @@ def _out(out_dir: Path, title: str, ext=".mp4") -> Path:
     return p
 
 
+# ------------------------------------------------------------------ ideas: one video each, nothing twice in a batch
+_BATCH: dict = {}                                       # all rows of one "Several ideas at once" press share what they already used
+
+
+def _used(params) -> set:
+    return _BATCH.setdefault(params["batch"], set()) if params.get("batch") else set()
+
+
+def _ideas(text, count, commas=False) -> list:
+    """one box may hold a list: new lines, ';' or '1. 2.' numbering (and commas, when several reels were asked)"""
+    parts = [x.strip(" \t,.-*\u2022") for x in re.split(r"[\n;]+|(?:^|\s)\d{1,2}[.)]\s+", str(text or ""))]
+    parts = [x for x in parts if x]
+    if commas and count > 1 and len(parts) == 1:
+        parts = [x.strip() for x in parts[0].split(",") if x.strip()]
+    return parts
+
+
+def _note(progress, text):
+    getattr(progress, "note", lambda s: None)(text)      # shown on the job card
+
+
+def _leftover(progress, ideas, count):
+    if len(ideas) > count:
+        _note(progress, f"Not made (only {count} reel(s) asked): {'; '.join(ideas[count:])}")
+
+
+def _named(text, names):
+    """the longest of `names` that the text mentions as whole words, or None"""
+    norm = lambda s: " " + re.sub(r"[^a-z0-9]+", " ", s.lower()).strip() + " "
+    return max((n for n in names if norm(n) in norm(text)), key=len, default=None)
+
+
+def _unused(options, used, key):
+    return [o for o in options if (key, o) not in used] or list(options)
+
+
 # ------------------------------------------------------------------ catalog for the UI
 def catalog():
     import sims_a, sims_b, sims_c, sims_d, sims_e, sims_f, songs, stage
@@ -47,7 +83,7 @@ def catalog():
 
 
 # ------------------------------------------------------------------ balls
-def _pick_sims(hint: str, pool: list, k: int = 3) -> list:
+def _pick_sims(hint: str, pool: list) -> list:
     """rank the simulations by how well their name / one-line description matches the reference text"""
     import re
     syn = {"orb": "ball", "orbs": "ball", "pearl": "ball", "sphere": "ball", "bouncing": "bounce", "bounces": "bounce", "bouncy": "bounce",
@@ -68,8 +104,7 @@ def _pick_sims(hint: str, pool: list, k: int = 3) -> list:
             score -= 2
         scored.append((score, cls))
     scored.sort(key=lambda x: -x[0])
-    best = [c for sc, c in scored if sc > 0][:k]
-    return best
+    return [c for sc, c in scored if sc > 0]
 
 
 BALL_HOOKS = ["WAIT FOR 100%", "CAN IT CLEAR EVERYTHING?", "WATCH TILL THE LAST ONE", "HOW LONG WILL IT TAKE?", "THE ENDING IS SO CLEAN", "TURN YOUR SOUND ON"]
@@ -88,17 +123,25 @@ def balls(params, out_dir, progress):
             if not chosen or f"{mod}.{cls.__name__}" in chosen:
                 pool.append(cls)
     rng = random.Random(params.get("seed") or time.time())
-    matched = _pick_sims(params.get("hint", ""), pool) if (not chosen and params.get("hint")) else []
+    used, batch, hint = _used(params), params.get("batch"), params.get("hint") or ""
+    ideas = [] if chosen else _ideas(hint, count, True) if batch else [x for x in [hint] if x]
+    _leftover(progress, ideas, count)
     names = {c.__name__: c for c in pool}
     auto = [n for n in names if n != "MarbleRun"] or list(names)
     out = []
     for k in range(count):
-        if matched:
-            cls = matched[k % len(matched)]
+        idea = ideas[k % len(ideas)] if ideas else ""
+        hit = next((c for c in _pick_sims(idea, pool) if ("sim", c.__name__) not in used), None) if idea else None
+        if hit:
+            cls = hit
         elif chosen:
             cls = pool[k % len(pool)]
         else:                                           # least recently used simulation: batches and later runs do not repeat
-            cls = names[history.rotate("balls", auto, rng)]
+            cls = names[history.rotate("balls", _unused(auto, used, "sim"), rng)]
+        used.add(("sim", cls.__name__))
+        if idea and batch:
+            made = getattr(cls, "TITLE", cls.__name__).title()
+            _note(progress, f"'{idea[:60]}': " + (f"closest simulation is {made}" if hit else f"no unused simulation matches, made {made} instead"))
         theme = history.rotate("balls_theme", fx.THEME_NAMES, rng)
         for _ in range(12):
             seed = rng.randint(1, 10 ** 6)
@@ -111,6 +154,7 @@ def balls(params, out_dir, progress):
             if not issues:
                 break
         else:
+            _note(progress, f"{cls.__name__} failed the physics check, one reel was skipped")
             continue
         title = f"{getattr(cls, 'TITLE', cls.__name__).title()} - Satisfying ASMR #shorts"
         p = _out(out_dir, title)
@@ -127,19 +171,29 @@ def music(params, out_dir, progress):
     count = int(params.get("count", 1))
     songs = [x for x in (params.get("songs") or []) if x in lib.LIBRARY] or lib.NAMES
     scenes = [x for x in (params.get("scenes") or []) if x in stage.SCENES]
-    if not scenes:                                      # the description names an instrument: use that stage ("balls" alone does not count)
-        hint = f"{params.get('topic') or ''} {(params.get('style') or {}).get('hook') or ''}".lower()
-        for key, sc in (("xylophone", "xylo"), ("drum", "drum"), ("bell", "bell"), ("glass", "glass"), ("brick", "brick"), ("harp", "strings"),
-                        ("chime", "chimes"), ("stair", "stairs"), ("cannon", "cannon"), ("orbit", "orbit"), ("neon", "pads")):
-            if key in hint:
-                scenes = [sc]
-                break
-    scenes = scenes or stage.ORDER
+    used, batch = _used(params), params.get("batch")
+    hint = f"{params.get('topic') or ''} {(params.get('style') or {}).get('hook') or ''}".strip()
+    ideas = _ideas(params.get("topic"), count, True) if batch else [x for x in [hint] if x]
+    _leftover(progress, ideas, count)
     rng = random.Random(params.get("seed") or time.time())
     out = []
     for k in range(count):
-        kind = history.rotate("music_scene", scenes, rng)      # stage and song rotate separately, least recently used first
-        song = history.rotate("music_song", songs, rng)
+        idea = ideas[k % len(ideas)] if ideas else ""
+        named = _named(idea, songs)
+        rest = idea.lower().replace((named or " ").lower(), " ")   # "Jingle Bells" is a song, not a request for the bell stage
+        asked = None                                      # the idea names an instrument: use that stage ("balls" alone does not count)
+        if not scenes:
+            asked = next((sc for key, sc in (("xylophone", "xylo"), ("drum", "drum"), ("bell", "bell"), ("glass", "glass"), ("brick", "brick"),
+                         ("harp", "strings"), ("chime", "chimes"), ("stair", "stairs"), ("cannon", "cannon"), ("orbit", "orbit"), ("neon", "pads"))
+                          if key in rest), None)
+        # stage and song rotate separately, least recently used first
+        kind = asked or history.rotate("music_scene", _unused(scenes or stage.ORDER, used, "scene"), rng)
+        song = named or history.rotate("music_song", _unused(songs, used, "song"), rng)
+        if idea and batch:
+            _note(progress, f"'{idea[:60]}': {stage.SCENES[kind][0].TITLE.title()}" + ("" if asked else " (no instrument named)") +
+                  f", song {song}" + ("" if named else " (no song in the library named)") +
+                  (". Same look as an earlier reel because you named it again" if ("scene", kind) in used else ""))
+        used.update({("scene", kind), ("song", song)})
         hue = float(params["hue"]) if params.get("hue") is not None else None
         attrs = {}
         if params.get("duration"):
@@ -189,13 +243,86 @@ def _ai_spec(d):
                 headline=d.get("headline") or d.get("title") or "Brain Teaser")
 
 
+FAMILY_WORDS = {                                        # words that point to a built-in puzzle family
+    "batball": "price cost algebra money bat", "lily": "doubl exponential growth lily", "widgets": "machine factory rate", "avgspeed": "speed driv road average",
+    "handshake": "handshake counting party people", "percent": "percent percentage price money shopping", "fence": "fence post", "frog": "frog snail climb",
+    "work": "work teamwork together", "water": "water weight watermelon", "clock": "clock angle time", "allbut": "farm sheep animal farmer",
+    "socks": "sock colour color", "wheat": "grain rice chess exponential", "discount": "discount coupon sale shopping money", "race": "race running runner",
+    "age": "age father son family", "missing": "dollar hotel money", "fly": "train fly speed distance", "logs": "stack sum pattern", "pizza": "pizza cut slice",
+    "birthday": "birthday probability chance odds", "monty": "monty door probability chance game odds"}
+
+
+def _families_for(idea: str) -> list:
+    """built-in families that match the idea, best first (empty = we have nothing about it)"""
+    toks = re.findall(r"[a-z]+", idea.lower())
+    hit = lambda w: any(t in (w, w + "s", w + "es", w + "ing") or (len(w) > 4 and t.startswith(w)) for t in toks)
+    score = {f: sum(hit(w) for w in words.split()) for f, words in FAMILY_WORDS.items()}
+    return ["f_" + f for f in sorted(score, key=lambda f: -score[f]) if score[f]]
+
+
+def _themed_math(themes, count, source, pool, used, progress) -> list:
+    """one puzzle per idea: a built-in one about it (checked) and / or one written by the AI. Anything else is a substitute and is said so"""
+    specs, ai_down = [], False
+
+    def builtin(families):
+        for f in families:
+            if ("math", f) not in used:
+                x = next((x for x in pool if x["family"] == f and x not in specs), None)
+                if x:
+                    return x
+
+    def ai(theme):
+        nonlocal ai_down
+        if ai_down or source == "templates":
+            return None
+        progress(0.02, f"Asking the AI for a puzzle about {theme[:40]}")
+        try:
+            for d in llm.math_problems(1, theme):
+                x = _ai_spec(d)
+                if ("q", history.sig(x["beats"][0]["say"])) in used or history.sig(x["beats"][0]["say"]) in history.seen("math"):
+                    continue
+                if ("title", x["title"]) in used:
+                    x["title"] = theme.title()[:40]
+                return x
+        except Exception as e:
+            ai_down = True
+            _note(progress, f"AI model not available: {str(e)[:100]}")
+
+    for k in range(count):
+        theme = themes[k % len(themes)]
+        tries = [lambda: builtin(_families_for(theme)), lambda: ai(theme)]
+        if source == "ai" or (source == "mixed" and k % 2):
+            tries.reverse()
+        x, how = tries[0]() or tries[1](), ""
+        if x:
+            how = "built-in puzzle" if "family" in x else "written by your AI model"
+        else:
+            x = builtin(dict.fromkeys(p["family"] for p in pool)) or next((p for p in pool if p not in specs), None)
+            how = f"no {'unused ' if _families_for(theme) else ''}built-in puzzle about this, made a different one instead"
+        if not x:
+            break
+        specs.append(x)
+        used.update({("math", x.get("family")), ("title", x["title"]), ("q", history.sig(x["beats"][0]["say"]))})
+        _note(progress, f"'{theme[:60]}': {x['title']} ({how})")
+    return specs
+
+
 def math(params, out_dir, progress):
     count = int(params.get("count", 1))
     source = params.get("source", "templates")          # templates | ai | mixed
     rng = random.Random(params.get("seed") or time.time())
     done = history.seen("math")
     specs = []
-    if source in ("templates", "mixed"):
+    used = _used(params)
+    themes = _ideas(params.get("topic"), count, not params.get("hint"))   # a reference link's topic is one sentence
+    if params.get("batch"):
+        _leftover(progress, themes, count)
+    if themes:
+        pool = [x for x in families.all_specs(230) if history.sig(x["beats"][0]["say"]) not in done
+                and (not params.get("families") or x["family"][2:] in params["families"])]
+        rng.shuffle(pool)
+        specs = _themed_math(themes, count, source, pool, used, progress)
+    if not themes and source in ("templates", "mixed"):
         allspecs = families.all_specs(230)
         fam = params.get("families")
         if fam:
@@ -211,8 +338,10 @@ def math(params, out_dir, progress):
                 if by[f_]:
                     order.append(by[f_].pop(0))
         want = count if source == "templates" else (count + 1) // 2
+        order.sort(key=lambda x: ("math", x["family"]) in used)   # families another row of this batch used go last
         specs += order[:want]
-    if source in ("ai", "mixed"):
+        used.update(("math", x["family"]) for x in specs)
+    if not themes and source in ("ai", "mixed"):
         progress(0.02, "Asking the AI for problems")
         try:
             for d in llm.math_problems(count - len(specs) + 2, params.get("topic", "")):
@@ -249,9 +378,13 @@ def story(params, out_dir, progress):
     rng = random.Random(params.get("seed") or time.time())
     count = int(params.get("count", 1))
     topics = params.get("topics") or [params.get("topic") or "a surprising fact most people do not know"]
+    topics = [x for t in topics for x in (_ideas(t, count) or [t])]
+    if params.get("batch"):
+        _leftover(progress, topics, count)
+    used = _used(params)
     style = params.get("style") or {}
     done = history.seen("story")
-    titles = []
+    titles = [t for key, t in used if key == "head"]
     out = []
     for k in range(count):
         topic = topics[k % len(topics)]
@@ -272,13 +405,20 @@ def story(params, out_dir, progress):
             beats.append(dict(say=b["say"], cards=[b["key"]] if b.get("key") else None, steps=[x for x in (b.get("bullets") or [])][:3]))
         beats[-1]["cta"] = False
         beats.append(dict(say="Follow for more.", cta=True))
-        sp = dict(title=d.get("title", "Did You Know"), subtitle=d.get("subtitle", ""), tags=["STORY", "FACTS"], beats=beats, cta_tag="WATCH TILL THE END",
+        title, head = d.get("title") or "Did You Know", d.get("headline") or d.get("title") or topic
+        if ("title", title.lower()) in used:             # the AI gave two videos the same on-screen title: show the topic instead
+            title = topic[:40]
+        if ("head", head) in used:
+            head = topic
+        used.update({("title", title.lower()), ("head", head)})
+        _note(progress, f"'{topic[:60]}': {head[:70]}")
+        sp = dict(title=title, subtitle=d.get("subtitle", ""), tags=["STORY", "FACTS"], beats=beats, cta_tag="WATCH TILL THE END",
                   hook_tag="LISTEN CLOSELY", style=st)
-        p = _out(out_dir, (d.get("headline") or d.get("title") or topic) + " #shorts")
+        p = _out(out_dir, head + " #shorts")
         renderer.render(sp, p, theme=theme, voice=params.get("voice"), bpm=rng.randint(80, 112), key=rng.randint(0, 11),
                         progress=lambda f, m, k=k: progress((k + f) / count, f"{k + 1}/{count} - {m}"))
         history.add("story", sg, h_sig)
-        titles.append(d.get("headline") or d.get("title") or topic)
+        titles.append(head)
         out.append(p)
     return out
 
@@ -291,10 +431,19 @@ def rays(params, out_dir, progress):
     shapes = params.get("shapes") or []
     rng = random.Random(params.get("seed") or time.time())
     done = history.seen("rays")
+    used, names = _used(params), [x[0] for x in R.SHAPES]
+    ideas = _ideas(params.get("idea"), count, True)
+    _leftover(progress, ideas, count)
     out = []
     for k in range(count):
+        idea = ideas[k % len(ideas)] if ideas else ""
+        asked = _named(idea, names)
+        fixed = asked or (None if shapes else history.rotate("rays_shape", _unused(names, used, "shape"), rng))
+        if idea:
+            _note(progress, f"'{idea[:60]}': " + (f"{asked} vessel" if asked else f"no vessel of that name, made {fixed} instead"))
+        used.add(("shape", fixed))
         for _ in range(50):
-            shape = rng.choice(shapes) if shapes else history.rotate("rays_shape", [x[0] for x in R.SHAPES], rng)
+            shape = fixed or rng.choice(shapes)
             v = R.variant(rng, shape, history.rotate("rays_theme", ["space", "neon", "aurora", "royal", "ocean", "steel"], rng))
             if R.key(v) not in done:
                 break
@@ -328,15 +477,42 @@ BATTLE_TITLES = {
 }
 
 
+COUNTRY_NAMES = {"MY": "malaysia", "ID": "indonesia", "PH": "philippines", "TH": "thailand", "VN": "vietnam", "SG": "singapore", "BR": "brazil",
+                 "US": "usa", "JP": "japan", "IN": "india", "KR": "korea", "CN": "china", "FR": "france", "DE": "germany", "ES": "spain",
+                 "AR": "argentina", "PK": "pakistan", "IT": "italy", "NG": "nigeria"}
+
+
+def _lineup_for(idea: str):
+    """line-up named by the idea, or the smallest one holding every country it names; None if we have none"""
+    low = idea.lower()
+    for pattern, kind in ((r"football|soccer|world cup", "football"), (r"south ?-?east|\bsea\b|asean", "sea"), (r"asia", "asia"), (r"world|global", "world")):
+        if re.search(pattern, low):
+            return kind
+    named = {code for code, n in COUNTRY_NAMES.items() if re.search(rf"\b{n}", low)}
+    if not named:
+        return None
+    if named <= {"MY", "ID", "PH", "TH", "VN", "SG"}:
+        return "sea"
+    return next((k for k in ("asia", "football", "world") if named <= set(LINEUPS[k])), None)
+
+
 def battle(params, out_dir, progress):
     import audit2, battle, core, fx
     count = int(params.get("count", 1))
     kinds = params.get("lineups") or list(LINEUPS)
     rng = random.Random(params.get("seed") or time.time())
     used = history.seen("battle")
+    batch_used = _used(params)
+    ideas = _ideas(params.get("idea"), count, True)
+    _leftover(progress, ideas, count)
     out = []
     for k in range(count):
-        kind = kinds[k % len(kinds)]
+        idea = ideas[k % len(ideas)] if ideas else ""
+        asked = _lineup_for(idea)
+        kind = asked or (_unused(kinds, batch_used, "lineup")[0] if params.get("batch") else kinds[k % len(kinds)])
+        batch_used.add(("lineup", kind))
+        if idea:
+            _note(progress, f"'{idea[:60]}': " + (f"{kind} line-up (all its countries fight)" if asked else f"no such line-up, made the {kind} one instead"))
         teams = LINEUPS[kind][:]
         rng.shuffle(teams)
         arena = history.rotate("battle_arena", list(battle.ARENAS), rng)
@@ -348,6 +524,7 @@ def battle(params, out_dir, progress):
             if not issues:
                 break
         else:
+            _note(progress, "A battle failed the physics check, one reel was skipped")
             continue
         pool = [t for t in BATTLE_TITLES[kind] if history.sig(t) not in used] or [f"{rng.choice(BATTLE_TITLES[kind])} {rng.randint(2, 99)}"]
         title = rng.choice(pool)
@@ -367,9 +544,16 @@ def piano(params, out_dir, progress):
     count = int(params.get("count", 1))
     songs = [x for x in (params.get("songs") or []) if x in lib.LIBRARY] or lib.NAMES
     rng = random.Random(params.get("seed") or time.time())
+    used, ideas = _used(params), _ideas(params.get("idea"), count, True)
+    _leftover(progress, ideas, count)
     out = []
     for k in range(count):
-        name = history.rotate("piano_song", songs, rng)
+        idea = ideas[k % len(ideas)] if ideas else ""
+        named = _named(idea, songs)
+        name = named or history.rotate("piano_song", _unused(songs, used, "song"), rng)
+        used.add(("song", name))
+        if idea:
+            _note(progress, f"'{idea[:60]}': " + (name if named else f"no song of that name, made {name} instead"))
         design = history.rotate("piano_design", stage.PIANOS, rng)
         C = stage.piano(name, design, rng)
         progress((k + 0.1) / count, f"Checking timing ({name})")
@@ -423,6 +607,8 @@ def interview(params, out_dir, progress):
     count = int(params.get("count", 1))
     rng = random.Random(params.get("seed") or time.time())
     done = history.seen("interview")
+    if params.get("idea"):
+        _note(progress, "Interview Questions come from a fixed set of 300; your idea text was not used")
     fresh = [x for x in probs if history.sig(x["title"]) not in done]
     rng.shuffle(fresh)
     out = []

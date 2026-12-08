@@ -32,7 +32,7 @@ const COMPOSERS = {
     <h3>Math &amp; Puzzles</h3><p class="muted">Word problems with the working-out shown step by step.</p>
     <label>Where do the problems come from?</label>
     ${seg("source", [["templates", "Built-in (always correct)"], ["ai", "Written by my AI model"], ["mixed", "Half and half"]], "templates")}
-    <label>Topic hint <span class="muted" style="text-transform:none;letter-spacing:0">(AI only, optional)</span></label>
+    <label>Topic hint <span class="muted" style="text-transform:none;letter-spacing:0">(optional; commas = one topic per video)</span></label>
     <input id="f_topic" placeholder="e.g. money, speed, ages, probability">
     <label>How many videos?</label>${stepper("count", 3, 1, 50)}
     <label>Colour theme</label>${seg("theme", [["auto", "Different every time"], ["midnight", "Midnight"], ["ocean", "Ocean"], ["sunset", "Sunset"], ["forest", "Forest"]], "auto")}`,
@@ -77,7 +77,7 @@ const COMPOSERS = {
     <label>How many videos?</label>${stepper("count", 3, 1, 50)}`,
   multi: () => `
     <h3>Several ideas at once</h3>
-    <p class="muted">One row per idea. Choose a style, describe the idea (optional for Math, Balls and Music), and set <b>how many reels to make for that idea</b>. Press Generate and everything is queued.</p>
+    <p class="muted">One row per idea (pasting a list makes one row per line). Choose a style, describe the idea (optional except for Story), and set <b>how many reels to make for that idea</b>. The queue then shows what each idea was turned into. Math, Balls, Music and the other non-Story styles use built-in content, so an idea they have nothing for gets a different one - and says so.</p>
     <div id="ideas"></div>
     <div class="row"><button class="btn" id="addIdea">+ Add another idea</button><span class="muted" id="ideaTotal"></span></div>`,
   reference: () => `
@@ -94,8 +94,8 @@ const IDEA_HINT = {
   music: "e.g. xylophone playing a Christmas song (or leave empty)",
   story: "e.g. Why the sky is blue (required)",
   rays: "e.g. Funnel or Goblet (or leave empty)",
-  battle: "leave empty - line-ups rotate",
-  piano: "leave empty - songs rotate",
+  battle: "e.g. football, Asia (or leave empty)",
+  piano: "e.g. a song name (or leave empty)",
   interview: "leave empty - 300 questions",
 };
 function addIdea(kind = "math", count = 3) {
@@ -108,6 +108,14 @@ function addIdea(kind = "math", count = 3) {
   $("#ideas").appendChild(row);
   const sel = $(".i_kind", row), txt = $(".i_text", row), b = $("b", row);
   sel.onchange = () => { txt.placeholder = IDEA_HINT[sel.value]; };
+  txt.onpaste = e => {                                        // a pasted list: one row (1 reel) per line
+    const lines = e.clipboardData.getData("text").split(/\r?\n/).map(s => s.replace(/^\s*(\d{1,2}[.)]|[-*•])\s+/, "").trim()).filter(Boolean);
+    if (lines.length < 2) return;
+    e.preventDefault();
+    txt.value = lines[0]; b.textContent = 1;
+    lines.slice(1).forEach(l => { addIdea(sel.value, 1); $$("#ideas .i_text").at(-1).value = l; });
+    ideaTotal();
+  };
   $$(".stepper button", row).forEach(btn => btn.onclick = () => { b.textContent = Math.max(1, Math.min(30, +b.textContent + (+btn.dataset.d))); ideaTotal(); });
   $(".rm", row).onclick = () => { row.remove(); ideaTotal(); };
   ideaTotal();
@@ -118,16 +126,16 @@ function ideaTotal() {
   $("#ideaTotal").textContent = rows.length ? `${rows.length} idea${rows.length > 1 ? "s" : ""} - ${n} reel${n > 1 ? "s" : ""} in total` : "Add at least one idea";
 }
 async function submitIdeas() {
-  const jobs = [];
+  const jobs = [], batch = Date.now().toString(36);       // rows of one press never repeat each other
   for (const r of $$("#ideas .idea")) {
     const kind = $(".i_kind", r).value, text = $(".i_text", r).value.trim(), count = +$("b", r).textContent;
     if (kind === "story" && !text) return toast("Story ideas need a topic - type one in the row", "bad");
-    let p = { count };
+    let p = { count, batch };
     if (kind === "math") Object.assign(p, { source: text ? "mixed" : "templates", topic: text, theme: "auto" });
     if (kind === "balls") Object.assign(p, { sims: [], hint: text });
     if (kind === "music") Object.assign(p, { songs: [], scenes: [], topic: text });
     if (kind === "story") Object.assign(p, { topics: [text], theme: "auto" });
-    if (kind === "rays") p.shapes = text ? [text.charAt(0).toUpperCase() + text.slice(1).toLowerCase()] : [];
+    if (["rays", "battle", "piano", "interview"].includes(kind)) p.idea = text;
     jobs.push([kind, p]);
   }
   if (!jobs.length) return toast("Add at least one idea", "bad");
@@ -176,7 +184,7 @@ async function submitCurrent() {
   if (t === "story") {
     const topics = ($("#f_topics").value || "").split("\n").map(s => s.trim()).filter(Boolean);
     if (!topics.length) return toast("Add at least one topic", "bad");
-    Object.assign(params, { topics, theme: f.theme });
+    Object.assign(params, { topics, theme: f.theme, count: Math.max(f.count, Math.min(20, topics.length)) });   // every topic gets its video
   }
   await enqueue(t, params);
 }
@@ -285,7 +293,7 @@ function renderJobs(el, jobs) {
     const set = (sel, txt) => { const t = n.querySelector(sel); if (t.textContent !== txt) t.textContent = txt; };
     set(".jl", label(j.kind));
     set(".state", j.state === "running" ? Math.round(j.progress * 100) + "%" : j.state);
-    set(".msg", j.state === "error" ? j.error : j.message);
+    set(".msg", [j.state === "error" ? j.error : j.message, ...(j.notes || [])].join("\n"));
     const w = Math.round(j.progress * 100) + "%";
     const bar = n.querySelector(".bar i"); if (bar.style.width !== w) bar.style.width = w;
     const at = prev ? prev.nextSibling : el.firstChild;                    // keep newest-first order without re-creating nodes

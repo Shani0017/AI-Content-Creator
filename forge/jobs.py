@@ -49,6 +49,7 @@ def _progress(job):
         job["progress"] = round(max(0.0, min(1.0, float(frac))), 3)
         if msg:
             job["message"] = msg
+    cb.note = lambda s: job.setdefault("notes", []).append(s)
     return cb
 
 
