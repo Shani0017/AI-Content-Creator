@@ -19,7 +19,7 @@ if os.name == "nt":                                   # child programs (ffmpeg, 
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from forge import ROOT, VERSION, gens, jobs, llm, paths, publisher, settings, speech, updater, youtube
+from forge import ROOT, VERSION, gens, jobs, llm, paths, publisher, settings, speech, trash, updater, youtube
 
 if sys.stdout is None or sys.stderr is None:          # started without a console (pythonw): write the output to a log file
     _log = open(paths.DATA / "app.log", "a", buffering=1, encoding="utf-8")
@@ -76,6 +76,22 @@ def one_job(jid):
 @app.get("/api/library")
 def library():
     return jsonify(jobs.library())
+
+
+@app.get("/api/library/delete")
+def library_delete_info():
+    return jsonify(trash.info())
+
+
+@app.post("/api/library/delete")
+def library_delete():
+    d = request.get_json(silent=True) if request.is_json else None     # JSON only, so another website cannot trigger this
+    if not isinstance(d, dict) or not (d.get("all") is True or isinstance(d.get("path"), str)):
+        return jsonify({"error": "Nothing to delete was given."}), 400
+    try:
+        return jsonify(trash.delete(None if d.get("all") is True else d["path"]))
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 409
 
 
 @app.get("/media/<path:rel>")

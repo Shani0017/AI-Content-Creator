@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1
+- **Library: Delete all videos** - one button removes every video and its cover image. It asks first and shows how many and how big.
+- Each video in the Library also has its own trash button.
+- Deleted videos go to the Windows Recycle Bin, so you can restore them. Deleting waits until no video is being made.
+- Fixed: a new video no longer takes the file name of one you already published and then deleted.
+
 ## 1.7.0
 - **All the video styles look and sound much better** (same cards, same options): themed animated backgrounds, glow, finale moments, richer sound and steady, even loudness.
 - **Satisfying Balls**: every simulation has the new look, ball trails, shockwaves and layered sound.

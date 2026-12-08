@@ -96,7 +96,7 @@
   <!-- LIBRARY -->
   <section class="page" id="page-library">
     <header class="hero slim"><h1>Library</h1><p>Everything you have made. Videos are saved in the <code>output</code> folder.</p>
-      <button class="btn ghost" id="openFolder">Open folder</button></header>
+      <div class="actions"><button class="btn ghost" id="openFolder">Open folder</button><button class="btn danger" id="deleteAll" disabled>Delete all videos</button></div></header>
     <div class="grid library" id="library"></div>
   </section>
 
@@ -398,6 +398,9 @@ nohup python3 vps_poster.py &gt; /dev/null 2&gt;&amp;1 &amp;</pre></li>
 
 <div class="toasts" id="toasts"></div>
 <div class="modal" id="modal" hidden><div class="modal-card"><video id="player" controls playsinline></video><button class="btn ghost" id="closeModal">Close</button></div></div>
+<div class="modal" id="confirm" hidden><div class="modal-card dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+  <h3 id="confirmTitle"></h3><p id="confirmText"></p>
+  <div class="actions"><button class="btn ghost" id="confirmNo">Cancel</button><button class="btn danger solid" id="confirmYes">Move to Recycle Bin</button></div></div></div>
 <script src="/ui/app.js"></script>
 </body>
 </html>

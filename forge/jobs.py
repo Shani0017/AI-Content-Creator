@@ -115,6 +115,10 @@ def start():
     t.start()
 
 
+def busy() -> bool:
+    return any(j["state"] in ("queued", "running") for j in list(JOBS.values()))
+
+
 def listing():
     with _LOCK:
         return sorted((dict(j, params=None) for j in JOBS.values()), key=lambda j: -j["created"])[:30]

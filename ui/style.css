@@ -37,7 +37,7 @@ main{position:relative;z-index:1;flex:1;min-width:0;padding:34px clamp(20px,4vw,
 .hero h1{font-size:clamp(28px,3.4vw,42px);letter-spacing:-.8px;font-weight:800;background:linear-gradient(90deg,#fff,#b9c0ff);-webkit-background-clip:text;background-clip:text;color:transparent}
 .hero p{color:var(--muted);margin-top:8px;max-width:640px;line-height:1.55}
 .hero.slim{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 24px}.hero.slim p{flex-basis:100%}
-.hero.slim .btn{margin-left:auto}
+.hero.slim .actions{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap}
 a{color:#7fe6ff}
 code{background:var(--panel-2);padding:2px 7px;border-radius:7px;font-size:.9em}
 
@@ -82,6 +82,9 @@ select option{background:#14162a}
 .btn.primary:hover{filter:brightness(1.1)}
 .btn.light{background:#fff;color:#14162a;border:0}
 .btn.ghost{background:transparent}
+.btn.danger{color:var(--bad);border-color:rgba(255,92,138,.45);background:rgba(255,92,138,.1)}
+.btn.danger:hover{background:rgba(255,92,138,.2)}
+.btn.danger.solid{background:#d92d5c;border-color:transparent;color:#fff}
 
 .seg{display:flex;gap:8px;flex-wrap:wrap}
 .seg button{font:inherit;font-size:13.5px;font-weight:600;color:var(--muted);background:var(--panel);border:1px solid var(--line);padding:9px 14px;border-radius:99px;cursor:pointer;transition:.15s}
@@ -120,6 +123,10 @@ select option{background:#14162a}
 .vid .play{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:.2s}
 .vid .play svg{width:54px;height:54px;padding:16px;border-radius:50%;background:rgba(255,255,255,.22);backdrop-filter:blur(8px);fill:#fff}
 .vid:hover .play{opacity:1}
+.vid .del{position:absolute;top:8px;right:8px;z-index:2;width:32px;height:32px;display:grid;place-items:center;border-radius:10px;border:1px solid var(--line);background:rgba(10,11,20,.7);color:#fff;cursor:pointer;opacity:0;transition:.16s}
+.vid .del svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.vid:hover .del,.vid .del:focus-visible{opacity:1}.vid .del:hover{background:#d92d5c}
+@media (hover:none){.vid .del{opacity:1}}
 .grid.two{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
 .checks{list-style:none;padding:0;margin:14px 0 4px;display:flex;flex-direction:column;gap:10px}
 .checks li{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:13px;background:rgba(0,0,0,.22);border:1px solid var(--line);font-size:14px}
@@ -134,6 +141,8 @@ select option{background:#14162a}
 .modal[hidden]{display:none}
 .modal-card{display:flex;flex-direction:column;gap:14px;align-items:center}
 .modal video{max-height:84vh;max-width:92vw;border-radius:18px;box-shadow:0 40px 100px -20px #000;background:#000}
+.modal-card.dialog{align-items:stretch;width:min(440px,92vw);padding:24px;border-radius:var(--radius);background:#14162a;border:1px solid var(--line);box-shadow:0 40px 100px -20px #000}
+.dialog p{color:var(--muted);line-height:1.55;overflow-wrap:anywhere}.dialog .actions{display:flex;justify-content:flex-end;gap:10px}
 [hidden]{display:none!important}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:99px}
 

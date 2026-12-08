@@ -310,13 +310,43 @@ const label = k => ({ math: "Math & Puzzles", balls: "Satisfying Balls", music: 
 async function loadLibrary() {
   const lib = await api("/api/library");
   $("#libCount").textContent = lib.length;
+  $("#deleteAll").disabled = !lib.length;
   $("#library").innerHTML = lib.length ? lib.map((v, i) => `
     <div class="vid" data-i="${i}"><img loading="lazy" src="${mediaUrl(v.path.replace(/[^/]+$/, v.poster))}" alt="">
       <div class="play"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></div>
+      <button class="del" title="Delete this video" aria-label="Delete this video"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
       <div class="meta">${esc(v.name)}<small>${(v.size / 1048576).toFixed(1)} MB · ${label(v.kind)}</small></div></div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">No videos yet. Make one from the Create page.</div>`;
   $$(".vid").forEach(el => el.onclick = () => { const v = lib[+el.dataset.i]; $("#player").src = mediaUrl(v.path); $("#modal").hidden = false; $("#player").play(); });
+  $$(".vid .del").forEach(b => b.onclick = e => { e.stopPropagation(); const v = lib[+b.parentElement.dataset.i]; askDelete("Delete this video?", `"${v.name}" (${fmtSize(v.size)}) will be moved to the Recycle Bin. You can restore it from there.`, { path: v.path }); });
 }
+const fmtSize = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : (b / 1048576).toFixed(1) + " MB";
+function askDelete(title, text, body) {
+  $("#confirmTitle").textContent = title; $("#confirmText").textContent = text;
+  const yes = $("#confirmYes");
+  yes.disabled = false;
+  yes.onclick = async () => {
+    yes.disabled = true;
+    $("#player").removeAttribute("src"); $("#player").load();          // let go of the last played file
+    try {
+      const r = await api("/api/library/delete", body);
+      if (r.failed) toast(`${r.deleted} moved to the Recycle Bin, ${r.failed} could not be moved (file in use?)`, "bad");
+      else toast(`${r.deleted} video${r.deleted === 1 ? "" : "s"} moved to the Recycle Bin`, "good");
+    } catch (e) { toast(e.message, "bad"); }
+    $("#confirm").hidden = true; loadLibrary();
+  };
+  $("#confirm").hidden = false; $("#confirmNo").focus();
+}
+$("#confirmNo").onclick = () => $("#confirm").hidden = true;
+$("#confirm").onclick = e => { if (e.target.id === "confirm") $("#confirm").hidden = true; };
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("#confirm").hidden = true; });
+$("#deleteAll").onclick = async () => {
+  let i;
+  try { i = await api("/api/library/delete"); } catch (e) { return toast(e.message, "bad"); }
+  if (!i.supported) return toast("Deleting needs the Windows Recycle Bin. Use Open folder instead.", "bad");
+  if (i.busy) return toast("A job is still running or waiting. Delete after it finishes.", "bad");
+  askDelete("Delete all videos?", `${i.count} video${i.count === 1 ? "" : "s"} and their cover images (${fmtSize(i.bytes)}) will be moved to the Recycle Bin. You can restore them from there.`, { all: true });
+};
 $("#closeModal").onclick = $("#modal").onclick = e => { if (e.target.id === "modal" || e.target.id === "closeModal") { $("#modal").hidden = true; $("#player").pause(); } };
 $("#openFolder").onclick = () => api("/api/open-folder", {});
 

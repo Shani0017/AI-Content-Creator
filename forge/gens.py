@@ -18,7 +18,9 @@ def _out(out_dir: Path, title: str, ext=".mp4") -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     p = out_dir / (_name(title) + ext)
     k = 2
-    while p.exists():
+    from . import publisher
+    used = publisher.posted()                          # a deleted video's name stays taken if it was already published
+    while p.exists() or f"{out_dir.name}/{p.name}" in used:
         p = out_dir / f"{_name(title)} ({k}){ext}"
         k += 1
     return p
