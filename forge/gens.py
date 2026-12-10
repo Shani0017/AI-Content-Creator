@@ -47,6 +47,26 @@ def _note(progress, text):
     getattr(progress, "note", lambda s: None)(text)      # shown on the job card
 
 
+def _item(progress, label, fn, retry_stalled=True):
+    """one video of a batch: a failure is recorded on the job card (type + message + which video) and the batch carries on.
+    A stalled render (ffmpeg stopped by the watchdog) is tried once more."""
+    from . import ff
+    for attempt in (1, 2):
+        try:
+            return fn()
+        except ff.Stalled as e:
+            if retry_stalled and attempt == 1:
+                _note(progress, f"{label}: render stalled, trying once more")
+                continue
+            err = e
+            break
+        except Exception as e:
+            err = e
+            break
+    getattr(progress, "fail", lambda l, e: None)(label, err)
+    return None
+
+
 def _leftover(progress, ideas, count):
     if len(ideas) > count:
         _note(progress, f"Not made (only {count} reel(s) asked): {'; '.join(ideas[count:])}")
@@ -128,39 +148,48 @@ def balls(params, out_dir, progress):
     _leftover(progress, ideas, count)
     names = {c.__name__: c for c in pool}
     auto = [n for n in names if n != "MarbleRun"] or list(names)
+    titles = {getattr(c, "TITLE", c.__name__).title(): c for c in pool}
     out = []
     for k in range(count):
         idea = ideas[k % len(ideas)] if ideas else ""
-        hit = next((c for c in _pick_sims(idea, pool) if ("sim", c.__name__) not in used), None) if idea else None
+        exact = titles.get(_named(idea, list(titles)) or "") if idea else None      # an idea that names a simulation always gets that one
+        hit = exact or (next((c for c in _pick_sims(idea, pool) if ("sim", c.__name__) not in used), None) if idea else None)
         if hit:
             cls = hit
         elif chosen:
             cls = pool[k % len(pool)]
         else:                                           # least recently used simulation: batches and later runs do not repeat
             cls = names[history.rotate("balls", _unused(auto, used, "sim"), rng)]
+        seen_before = set(used)
         used.add(("sim", cls.__name__))
         if idea and batch:
             made = getattr(cls, "TITLE", cls.__name__).title()
-            _note(progress, f"'{idea[:60]}': " + (f"closest simulation is {made}" if hit else f"no unused simulation matches, made {made} instead"))
+            again = " (named twice, so the same simulation again)" if exact and ("sim", cls.__name__) in seen_before else ""
+            _note(progress, f"'{idea[:60]}': " + ((f"simulation {made}{again}" if exact else f"closest simulation is {made}") if hit else f"no unused simulation matches, made {made} instead"))
         theme = history.rotate("balls_theme", fx.THEME_NAMES, rng)
-        for _ in range(12):
-            seed = rng.randint(1, 10 ** 6)
-            attrs = {"SEED": seed, "THEME": theme, "HOOK": rng.choice(BALL_HOOKS)}
-            if params.get("bg"):
-                attrs["TINT"] = tuple(int(v) for v in params["bg"])
-            C = type(cls.__name__ + "_s", (cls,), attrs)
-            progress((k + 0.1) / count, f"Checking physics ({cls.__name__})")
-            name, length, issues, _ = audit2.audit(C)
-            if not issues:
-                break
-        else:
-            _note(progress, f"{cls.__name__} failed the physics check, one reel was skipped")
-            continue
-        title = f"{getattr(cls, 'TITLE', cls.__name__).title()} - Satisfying ASMR #shorts"
-        p = _out(out_dir, title)
-        progress((k + 0.3) / count, f"Rendering {p.stem}")
-        core.run(C, p)
-        out.append(p)
+
+        def make(k=k, cls=cls, theme=theme):
+            for _ in range(12):
+                seed = rng.randint(1, 10 ** 6)
+                attrs = {"SEED": seed, "THEME": theme, "HOOK": rng.choice(BALL_HOOKS)}
+                if params.get("bg"):
+                    attrs["TINT"] = tuple(int(v) for v in params["bg"])
+                C = type(cls.__name__ + "_s", (cls,), attrs)
+                progress((k + 0.1) / count, f"Checking physics ({cls.__name__})")
+                name, length, issues, _ = audit2.audit(C)
+                if not issues:
+                    break
+            else:
+                _note(progress, f"{cls.__name__} failed the physics check, one reel was skipped")
+                return None
+            title = f"{getattr(cls, 'TITLE', cls.__name__).title()} - Satisfying ASMR #shorts"
+            p = _out(out_dir, title)
+            progress((k + 0.3) / count, f"Rendering {p.stem}")
+            core.run(C, p, on_frame=lambda f, k=k: progress((k + 0.3 + 0.7 * f) / count))
+            return p
+        p = _item(progress, f"video {k + 1}/{count} ({getattr(cls, 'TITLE', cls.__name__).title()})", make)
+        if p:
+            out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
 
@@ -202,15 +231,19 @@ def music(params, out_dir, progress):
             attrs["SPEED_MUL"] = 1.18 if params["pace"] == "fast" else 0.84
         if params.get("bg"):
             attrs["TINT"] = tuple(int(v) for v in params["bg"])
-        C = stage.music(kind, song, rng, hue=hue, **attrs)
-        progress((k + 0.1) / count, f"Checking timing ({song})")
-        issues = [x for x in audit2.audit(C)[2] if not (("TARGET" in attrs or "SPEED_MUL" in attrs) and x.startswith("length"))]
-        if issues:
-            raise RuntimeError(f"{song}: " + ", ".join(issues))
-        p = _out(out_dir, stage.SCENES[kind][1].format(s=song) + " - Satisfying ASMR #shorts")
-        progress((k + 0.3) / count, f"Rendering {song}")
-        core.run(C, p)
-        out.append(p)
+        def make(k=k, kind=kind, song=song, attrs=attrs, hue=hue):
+            C = stage.music(kind, song, rng, hue=hue, **attrs)
+            progress((k + 0.1) / count, f"Checking timing ({song})")
+            issues = [x for x in audit2.audit(C)[2] if not (("TARGET" in attrs or "SPEED_MUL" in attrs) and x.startswith("length"))]
+            if issues:
+                raise RuntimeError(f"{song}: " + ", ".join(issues))
+            p = _out(out_dir, stage.SCENES[kind][1].format(s=song) + " - Satisfying ASMR #shorts")
+            progress((k + 0.3) / count, f"Rendering {song}")
+            core.run(C, p, on_frame=lambda f, k=k: progress((k + 0.3 + 0.7 * f) / count))
+            return p
+        p = _item(progress, f"video {k + 1}/{count} ({song})", make)
+        if p:
+            out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
 
@@ -352,8 +385,8 @@ def math(params, out_dir, progress):
                 specs.append(sp_)
                 if len(specs) >= count:
                     break
-        except Exception:
-            pass
+        except Exception as e:
+            _note(progress, f"AI model not available: {str(e)[:100]}. Built-in puzzles used instead")
         if len(specs) < count:                            # AI answers failed the double-check: top up with templates not made yet
             rest = [x for x in families.all_specs(230) if history.sig(x["beats"][0]["say"]) not in done and x not in specs]
             rng.shuffle(rest)
@@ -366,10 +399,11 @@ def math(params, out_dir, progress):
         theme, style = _look(params, rng, k)
         sp = dict(sp, style=style)
         p = _out(out_dir, (sp.get("headline") or sp["title"]) + " #shorts")
-        renderer.render(sp, p, theme=theme, voice=params.get("voice"), bpm=rng.randint(80, 112), key=rng.randint(0, 11),
-                        progress=lambda f, m, k=k: progress((k + f) / max(1, len(specs[:count])), f"{k + 1}/{len(specs[:count])} - {m}"))
-        history.add("math", history.sig(sp["beats"][0]["say"]))
-        out.append(p)
+        if _item(progress, f"video {k + 1}/{len(specs[:count])} ({sp['title']})",
+                 lambda: renderer.render(sp, p, theme=theme, voice=params.get("voice"), bpm=rng.randint(80, 112), key=rng.randint(0, 11),
+                                         progress=lambda f, m, k=k: progress((k + f) / max(1, len(specs[:count])), f"{k + 1}/{len(specs[:count])} - {m}")) or True):
+            history.add("math", history.sig(sp["beats"][0]["say"]))
+            out.append(p)
     return out
 
 
@@ -390,15 +424,20 @@ def story(params, out_dir, progress):
         topic = topics[k % len(topics)]
         progress(k / count, f"Writing the script ({topic})")
         beats_n = int(params.get("beats") or max(4, min(9, round((params.get("duration") or 36) / 6))))
-        d = None
-        for attempt in range(4):                          # a script whose headline or opening was already made is rewritten from a new angle
-            d = llm.story_script(topic, style, beats=beats_n, avoid=titles, temperature=min(1.1, 0.8 + 0.1 * attempt))
-            head = d.get("headline") or d.get("title") or topic
-            sg = history.sig(head + " " + (d["beats"][0]["say"] if d.get("beats") else ""))
-            h_sig = history.sig(head)
-            if sg not in done and h_sig not in done:
-                break
-            titles.append(head)
+        def script(topic=topic, beats_n=beats_n):
+            for attempt in range(4):                      # a script whose headline or opening was already made is rewritten from a new angle
+                d = llm.story_script(topic, style, beats=beats_n, avoid=titles, temperature=min(1.1, 0.8 + 0.1 * attempt))
+                head = d.get("headline") or d.get("title") or topic
+                sg = history.sig(head + " " + (d["beats"][0]["say"] if d.get("beats") else ""))
+                h_sig = history.sig(head)
+                if sg not in done and h_sig not in done:
+                    break
+                titles.append(head)
+            return d, sg, h_sig
+        got = _item(progress, f"video {k + 1}/{count} (script for '{topic[:40]}')", script, retry_stalled=False)
+        if not got:
+            continue
+        d, sg, h_sig = got
         theme, st = _look(params, rng, k)
         beats = []
         for b in d["beats"]:
@@ -415,8 +454,10 @@ def story(params, out_dir, progress):
         sp = dict(title=title, subtitle=d.get("subtitle", ""), tags=["STORY", "FACTS"], beats=beats, cta_tag="WATCH TILL THE END",
                   hook_tag="LISTEN CLOSELY", style=st)
         p = _out(out_dir, head + " #shorts")
-        renderer.render(sp, p, theme=theme, voice=params.get("voice"), bpm=rng.randint(80, 112), key=rng.randint(0, 11),
-                        progress=lambda f, m, k=k: progress((k + f) / count, f"{k + 1}/{count} - {m}"))
+        if not _item(progress, f"video {k + 1}/{count} ({head[:40]})",
+                     lambda: renderer.render(sp, p, theme=theme, voice=params.get("voice"), bpm=rng.randint(80, 112), key=rng.randint(0, 11),
+                                             progress=lambda f, m, k=k: progress((k + f) / count, f"{k + 1}/{count} - {m}")) or True):
+            continue
         history.add("story", sg, h_sig)
         titles.append(head)
         out.append(p)
@@ -450,10 +491,10 @@ def rays(params, out_dir, progress):
         title = f"Rays Bouncing In A {v['name']} {v['title']} - Satisfying ASMR #shorts"
         p = _out(out_dir, title)
         progress((k + 0.1) / count, f"Tracing rays ({v['name']}, {v['title']})")
-        R.render(v, p)
-        history.add("rays", R.key(v))
-        done.add(R.key(v))
-        out.append(p)
+        if _item(progress, f"video {k + 1}/{count} ({v['name']})", lambda: R.render(v, p) or True):
+            history.add("rays", R.key(v))
+            done.add(R.key(v))
+            out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
 
@@ -528,12 +569,16 @@ def battle(params, out_dir, progress):
             continue
         pool = [t for t in BATTLE_TITLES[kind] if history.sig(t) not in used] or [f"{rng.choice(BATTLE_TITLES[kind])} {rng.randint(2, 99)}"]
         title = rng.choice(pool)
-        p = _out(out_dir, f"{title} - Satisfying ASMR #shorts")
-        progress((k + 0.3) / count, f"Rendering {title}")
-        core.run(C, p)
-        history.add("battle", history.sig(title), f"{kind}:{C.SEED}")
-        used.add(history.sig(title))
-        out.append(p)
+        def make(k=k, C=C, title=title):
+            p = _out(out_dir, f"{title} - Satisfying ASMR #shorts")
+            progress((k + 0.3) / count, f"Rendering {title}")
+            core.run(C, p, on_frame=lambda f, k=k: progress((k + 0.3 + 0.7 * f) / count))
+            return p
+        p = _item(progress, f"video {k + 1}/{count} ({title})", make)
+        if p:
+            history.add("battle", history.sig(title), f"{kind}:{C.SEED}")
+            used.add(history.sig(title))
+            out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
 
@@ -555,15 +600,19 @@ def piano(params, out_dir, progress):
         if idea:
             _note(progress, f"'{idea[:60]}': " + (name if named else f"no song of that name, made {name} instead"))
         design = history.rotate("piano_design", stage.PIANOS, rng)
-        C = stage.piano(name, design, rng)
-        progress((k + 0.1) / count, f"Checking timing ({name})")
-        issues = audit2.audit(C)[2]
-        if issues:
-            raise RuntimeError(f"{name}: " + ", ".join(issues))
-        p = _out(out_dir, f"Guess The Song - {name} Played By Falling Balls #shorts")
-        progress((k + 0.3) / count, f"Rendering {name}")
-        core.run(C, p)
-        out.append(p)
+        def make(k=k, name=name, design=design):
+            C = stage.piano(name, design, rng)
+            progress((k + 0.1) / count, f"Checking timing ({name})")
+            issues = audit2.audit(C)[2]
+            if issues:
+                raise RuntimeError(f"{name}: " + ", ".join(issues))
+            p = _out(out_dir, f"Guess The Song - {name} Played By Falling Balls #shorts")
+            progress((k + 0.3) / count, f"Rendering {name}")
+            core.run(C, p, on_frame=lambda f, k=k: progress((k + 0.3 + 0.7 * f) / count))
+            return p
+        p = _item(progress, f"video {k + 1}/{count} ({name})", make)
+        if p:
+            out.append(p)
         progress((k + 1) / count, f"Finished {k + 1}/{count}")
     return out
 

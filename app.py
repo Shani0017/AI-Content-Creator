@@ -67,6 +67,22 @@ def list_jobs():
     return jsonify(jobs.listing())
 
 
+@app.get("/api/queue/interrupted")
+def interrupted():
+    return jsonify({"n": len(jobs.INTERRUPTED), "kinds": [x["kind"] for x in jobs.INTERRUPTED]})
+
+
+@app.post("/api/queue/resume")
+def resume_queue():
+    return jsonify({"resumed": jobs.resume_interrupted()})
+
+
+@app.post("/api/queue/dismiss")
+def dismiss_queue():
+    jobs.dismiss_interrupted()
+    return jsonify({"ok": True})
+
+
 @app.get("/api/jobs/<jid>")
 def one_job(jid):
     j = jobs.JOBS.get(jid)

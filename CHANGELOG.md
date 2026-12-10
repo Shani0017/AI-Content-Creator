@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.4
+- **A failed video no longer stops the batch.** The rest keep going and the job ends with "N made, M failed: reason".
+- Job cards now show the real error first ("Type: message"), plus real progress, time elapsed, time left and last activity.
+- An idea you typed is used exactly; it is never swapped for a similar one.
+- Stuck video encoder: after 5 minutes with no progress the app retries once, then skips that video and carries on.
+- The computer stays awake while videos are being made. Closing the laptop lid still sleeps it - the app warns you.
+- The queue is saved: after a crash, restart or sleep, **Resume remaining** offers to continue the unfinished jobs.
+- Local AI (Ollama) no longer hangs the app: quick availability check, then it is skipped after 5 minutes.
+
 ## 1.7.3
 - **Fixed: several ideas gave videos with the same headline.** Each idea now gets its own video, and the queue shows what every idea was turned into.
 - Pasting a list into "Several ideas at once" makes one row per line; commas in one box mean one idea per video.

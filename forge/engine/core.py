@@ -286,7 +286,7 @@ def make_audio(sim, dur, path):
 
 
 # ================================================================ run
-def run(cls, out_path, dry=False):
+def run(cls, out_path, dry=False, on_frame=None):
     sim = cls()
     if dry:
         while True:
@@ -306,6 +306,8 @@ def run(cls, out_path, dry=False):
             end = sim.step(1 / 60)
         video.write(sim.render_frame())
         frames += 1
+        if on_frame and frames % 30 == 0:
+            on_frame(min(0.99, sim.t / float(getattr(cls, "T_END", 70))))     # real progress inside one reel
         if end or sim.t > 95:
             break
     video.close()

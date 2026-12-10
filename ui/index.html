@@ -88,6 +88,8 @@
       <div class="panel" id="composer" hidden></div>
       <div class="panel queue">
         <div class="panel-head"><h3>Queue</h3><span class="muted" id="queueNote">Nothing running</span></div>
+        <div id="resumeBox" class="job error" hidden><div class="top"><span id="resumeTxt"></span><span><button class="btn" id="resumeGo">Resume remaining</button> <button class="btn ghost" id="resumeNo">Dismiss</button></span></div></div>
+        <p class="muted" style="font-size:12.5px;margin:6px 2px">Rendering stops if the laptop sleeps or the lid is closed. While a video is being made this app keeps Windows awake; keep the lid open and the charger plugged in (Settings, Power, Screen and sleep: set sleep to Never while plugged in).</p>
         <div id="jobs" class="jobs"></div>
       </div>
     </div>

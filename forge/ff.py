@@ -16,6 +16,35 @@ class FFmpegError(RuntimeError):
     pass
 
 
+class Stalled(FFmpegError):
+    """the watchdog killed ffmpeg because no frame went through for too long"""
+
+
+STALL_MINUTES = 5
+PIPES: set = set()                                # ffmpeg frame pipes open right now (the watchdog looks at these)
+
+
+def kill_stalled(minutes=None):
+    """kill every open frame pipe that has had no frame for `minutes`; returns how many were killed"""
+    limit = (STALL_MINUTES if minutes is None else minutes) * 60
+    n = 0
+    for p in list(PIPES):
+        if time.time() - p.last > limit and p.p.poll() is None:
+            p.stalled = True
+            log(f"watchdog: no frame for {limit / 60:g} min, killing ffmpeg (pid {p.p.pid})")
+            try:
+                p.p.kill()
+            except OSError:
+                pass
+            n += 1
+    return n
+
+
+def activity():
+    """time of the latest frame written by any open pipe (0 = none open)"""
+    return max((p.last for p in list(PIPES)), default=0)
+
+
 def _free_mb(path):
     return shutil.disk_usage(path).free // 2**20
 
@@ -87,20 +116,29 @@ class Pipe:
 
     def __init__(self, cmd, **kw):
         self.cmd = cmd
+        self.last, self.stalled = time.time(), False
         self.err = tempfile.TemporaryFile()
         try:
             self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=self.err, **kw)
         except OSError as e:
             raise error(cmd, None, f"could not start ffmpeg: {e}")
+        PIPES.add(self)
 
     def write(self, data):
         try:
             self.p.stdin.write(data)
+            self.last = time.time()
         except OSError:                       # Broken pipe: ffmpeg has already quit, its own message says why
-            self.close()
+            stalled = self.stalled
+            try:
+                self.close()
+            finally:
+                if stalled:
+                    raise Stalled(f"stalled: no video frame for {STALL_MINUTES} minutes, ffmpeg was stopped")
             raise error(self.cmd, self.p.returncode, "ffmpeg closed its input early")
 
     def close(self):
+        PIPES.discard(self)
         try:
             self.p.stdin.close()
         except OSError:

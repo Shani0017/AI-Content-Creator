@@ -293,7 +293,9 @@ function renderJobs(el, jobs) {
     const set = (sel, txt) => { const t = n.querySelector(sel); if (t.textContent !== txt) t.textContent = txt; };
     set(".jl", label(j.kind));
     set(".state", j.state === "running" ? Math.round(j.progress * 100) + "%" : j.state);
-    set(".msg", [j.state === "error" ? j.error : j.message, ...(j.notes || [])].join("\n"));
+    const mins = s => s >= 90 ? Math.round(s / 60) + " min" : s + " s";
+    const live = j.state === "running" ? `Running ${mins(j.elapsed || 0)}` + (j.eta ? `, about ${mins(j.eta)} left` : "") + `, last activity ${j.quiet > 5 ? mins(j.quiet) + " ago" + (j.quiet > 300 ? " (may be stuck)" : "") : "just now"}` : "";
+    set(".msg", [j.state === "error" ? j.error : j.message, live, ...(j.failures || []), ...(j.notes || [])].filter(Boolean).join("\n"));
     const w = Math.round(j.progress * 100) + "%";
     const bar = n.querySelector(".bar i"); if (bar.style.width !== w) bar.style.width = w;
     const at = prev ? prev.nextSibling : el.firstChild;                    // keep newest-first order without re-creating nodes
@@ -301,6 +303,16 @@ function renderJobs(el, jobs) {
     prev = n;
   });
 }
+async function checkInterrupted() {
+  try {
+    const r = await api("/api/queue/interrupted");
+    $("#resumeBox").hidden = !r.n;
+    if (r.n) $("#resumeTxt").textContent = `${r.n} job${r.n > 1 ? "s were" : " was"} interrupted last time (sleep, crash or restart)`;
+  } catch { }
+}
+$("#resumeGo").onclick = async () => { await api("/api/queue/resume", {}); $("#resumeBox").hidden = true; poll(); };
+$("#resumeNo").onclick = async () => { await api("/api/queue/dismiss", {}); $("#resumeBox").hidden = true; };
+checkInterrupted();
 async function poll() {
   try { S.jobs = await api("/api/jobs"); } catch { return; }
   const el = $("#jobs");

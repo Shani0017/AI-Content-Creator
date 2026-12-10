@@ -1,10 +1,26 @@
 """Ollama client: the local model writes problems, scripts and reference 'recipes'. Everything else (maths, rendering) is plain code."""
 import json
 import re
+import time
 
 import requests
 
 from . import settings
+
+
+DOWN_FOR = 300                                    # after one failure the AI is not asked again for 5 minutes (built-in content is used)
+CONNECT_S, CHAT_S = 3, 90                         # connection check / one generation
+_down_until = 0.0
+
+
+def mark_down():
+    global _down_until
+    _down_until = time.time() + DOWN_FOR
+
+
+def reset():
+    global _down_until
+    _down_until = 0.0
 
 
 def base() -> str:
@@ -13,7 +29,7 @@ def base() -> str:
 
 def status() -> dict:
     try:
-        r = requests.get(base() + "/api/tags", timeout=2.5)
+        r = requests.get(base() + "/api/tags", timeout=CONNECT_S)
         models = [m["name"] for m in r.json().get("models", [])]
         return {"up": True, "models": models}
     except Exception:
@@ -21,9 +37,12 @@ def status() -> dict:
 
 
 def pick_model() -> str:
+    if time.time() < _down_until:
+        raise RuntimeError("AI model skipped: it did not answer a moment ago")
     want = settings.get("ollama_model")
     st = status()
     if not st["up"]:
+        mark_down()
         raise RuntimeError("Ollama is not running. Start the Ollama app, then try again.")
     if want and want in st["models"]:
         return want
@@ -32,7 +51,7 @@ def pick_model() -> str:
     raise RuntimeError("No Ollama model installed. Open Settings and pull one (for example llama3.2:3b).")
 
 
-def chat(prompt: str, system: str = "", json_mode: bool = False, temperature: float = 0.7, timeout: int = 300) -> str:
+def chat(prompt: str, system: str = "", json_mode: bool = False, temperature: float = 0.7, timeout: int = CHAT_S) -> str:
     model = pick_model()
     body = {
         "model": model,
@@ -42,7 +61,11 @@ def chat(prompt: str, system: str = "", json_mode: bool = False, temperature: fl
     }
     if json_mode:
         body["format"] = "json"
-    r = requests.post(base() + "/api/chat", json=body, timeout=timeout)
+    try:
+        r = requests.post(base() + "/api/chat", json=body, timeout=(CONNECT_S, timeout))
+    except requests.RequestException:
+        mark_down()                                   # too slow or gone: stop waiting for it for the rest of the batch
+        raise
     r.raise_for_status()
     return r.json()["message"]["content"]
 
@@ -83,7 +106,8 @@ def math_problems(n: int, topics: str = "", level: str = "easy to medium") -> li
     """AI-written word problems. Each answer is double-checked by solving the problem again in a fresh call."""
     out = []
     tries = 0
-    while len(out) < n and tries < n * 8:
+    deadline = time.time() + max(CHAT_S, 60 * n)      # whole request: one idea never waits more than ~90 s
+    while len(out) < n and tries < n * 8 and time.time() < deadline:
         tries += 1
         data = chat_json(
             f"Write ONE original short word problem or logic puzzle for a viral 40-second video ({level}). {('Theme: ' + topics) if topics else ''}\n"
@@ -97,7 +121,7 @@ def math_problems(n: int, topics: str = "", level: str = "easy to medium") -> li
         )
         try:
             q, ans = data["question"], str(data["answer"])
-            check = chat(f"Solve this and reply with ONLY the final answer, no words:\n{q}", temperature=0.0, timeout=120)
+            check = chat(f"Solve this and reply with ONLY the final answer, no words:\n{q}", temperature=0.0, timeout=60)
             norm = lambda s: re.sub(r"[^a-z0-9.]", "", s.lower())
             if norm(check) and (norm(ans) in norm(check) or norm(check) in norm(ans)):
                 out.append(data)

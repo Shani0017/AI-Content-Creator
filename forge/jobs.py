@@ -1,5 +1,7 @@
 """One background worker runs queued jobs one at a time (rendering is heavy), with progress the UI can poll."""
+import ctypes
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -14,6 +16,65 @@ JOBS: dict = {}
 _Q: "queue.Queue" = queue.Queue()
 _LOCK = threading.Lock()
 LIB = paths.DATA / "library.json"
+QUEUE = paths.DATA / "queue.json"                       # jobs not finished yet, so a sleep / crash / restart does not lose them
+INTERRUPTED: list = []                                  # jobs found unfinished at start-up (offered as "Resume remaining")
+WATCH_EVERY = 30                                        # seconds between watchdog checks
+
+
+def err_text(e) -> str:
+    """'ValueError: message' - never empty, so the card always says what went wrong"""
+    return f"{type(e).__name__}: {e}".rstrip(": ").strip()[:600]
+
+
+def _persist():
+    try:
+        keep = [{"id": j["id"], "kind": j["kind"], "params": j["params"], "created": j["created"]} for j in list(JOBS.values())
+                if j["state"] in ("queued", "running") and j["kind"] not in ("publish", "youtube", "setup", "pull")]
+        QUEUE.write_text(json.dumps(keep), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_interrupted():
+    """called once at start-up"""
+    try:
+        INTERRUPTED[:] = json.loads(QUEUE.read_text(encoding="utf-8"))
+    except Exception:
+        INTERRUPTED[:] = []
+
+
+def resume_interrupted() -> int:
+    items = list(INTERRUPTED)
+    INTERRUPTED.clear()
+    for it in items:
+        submit(it["kind"], it["params"])
+    return len(items)
+
+
+def dismiss_interrupted():
+    INTERRUPTED.clear()
+    _persist()
+
+
+def keep_awake(on: bool):
+    """Windows: no sleep while a job runs (the screen may still turn off)"""
+    if os.name != "nt":
+        return
+    try:
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+        ff.log("keep-awake " + ("ON (a job started)" if on else "OFF (queue empty)"))
+    except Exception:
+        pass
+
+
+def _watchdog():
+    while True:
+        time.sleep(WATCH_EVERY)
+        try:
+            ff.kill_stalled()
+        except Exception:
+            pass
 
 
 def _library() -> list:
@@ -41,15 +102,22 @@ def submit(kind: str, params: dict) -> dict:
     with _LOCK:
         JOBS[jid] = job
     _Q.put(jid)
+    _persist()
     return job
 
 
 def _progress(job):
     def cb(frac, msg=""):
         job["progress"] = round(max(0.0, min(1.0, float(frac))), 3)
+        job["activity"] = time.time()
         if msg:
             job["message"] = msg
     cb.note = lambda s: job.setdefault("notes", []).append(s)
+
+    def fail(label, e):
+        job.setdefault("failures", []).append(f"{label}: {err_text(e)}")
+        ff.log(f"job {job['kind']} {label} failed\n" + "".join(traceback.format_exception(type(e), e, e.__traceback__))[-2500:])
+    cb.fail = fail
     return cb
 
 
@@ -90,7 +158,8 @@ def worker():
         if not job or job["state"] == "cancelled":
             continue
         job["state"] = "running"
-        job["started"] = time.time()
+        job["started"] = job["activity"] = time.time()
+        keep_awake(True)
         try:
             files = _run(job)
             job["files"] = [str(f) for f in files]
@@ -101,21 +170,35 @@ def worker():
                                "created": time.time(), "size": f.stat().st_size})
             if files:
                 _save_library(lib)
+            fails = job.get("failures") or []
             job["state"] = "done"
             job["progress"] = 1.0
-            if not job.get("recipe"):
+            if fails and not files:
+                job["state"], job["message"] = "error", "Failed"
+                job["error"] = f"0 made, {len(fails)} failed: {fails[0]}"
+            elif fails:
+                job["message"] = f"{len(files)} made, {len(fails)} failed: {fails[0]}"
+            elif not job.get("recipe"):
                 job["message"] = f"Finished - {len(files)} video{'s' if len(files) != 1 else ''}" if files else "Finished"
-        except Exception as e:
+        except BaseException as e:
             job["state"] = "error"
-            job["error"] = str(e)[:600]
+            job["error"] = err_text(e)
             step, job["message"] = job["message"], "Failed"
             job["log"].append(traceback.format_exc()[-1200:])
             ff.log(f"job {job['kind']} failed at {job['progress']:.0%} ({step})\n{traceback.format_exc()[-3000:]}")
+            if not isinstance(e, Exception):
+                raise
+        finally:
+            job["finished"] = time.time()
+            _persist()
+            if _Q.empty():
+                keep_awake(False)
 
 
 def start():
-    t = threading.Thread(target=worker, daemon=True)
-    t.start()
+    load_interrupted()
+    threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=_watchdog, daemon=True).start()
 
 
 def busy() -> bool:
@@ -124,7 +207,15 @@ def busy() -> bool:
 
 def listing():
     with _LOCK:
-        return sorted((dict(j, params=None) for j in JOBS.values()), key=lambda j: -j["created"])[:30]
+        out = sorted((dict(j, params=None) for j in JOBS.values()), key=lambda j: -j["created"])[:30]
+    now = time.time()
+    for j in out:
+        if j["state"] == "running":
+            el = now - j.get("started", now)
+            j["elapsed"] = int(el)
+            j["quiet"] = int(now - max(j.get("activity", now), ff.activity()))      # seconds since anything moved
+            j["eta"] = int(el * (1 - j["progress"]) / j["progress"]) if j["progress"] > 0.03 else None
+    return out
 
 
 def library():
