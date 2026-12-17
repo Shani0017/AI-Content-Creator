@@ -295,7 +295,7 @@ function renderJobs(el, jobs) {
     set(".state", j.state === "running" ? Math.round(j.progress * 100) + "%" : j.state);
     const mins = s => s >= 90 ? Math.round(s / 60) + " min" : s + " s";
     const live = j.state === "running" ? `Running ${mins(j.elapsed || 0)}` + (j.eta ? `, about ${mins(j.eta)} left` : "") + `, last activity ${j.quiet > 5 ? mins(j.quiet) + " ago" + (j.quiet > 300 ? " (may be stuck)" : "") : "just now"}` : "";
-    set(".msg", [j.state === "error" ? j.error : j.message, live, ...(j.failures || []), ...(j.notes || [])].filter(Boolean).join("\n"));
+    set(".msg", [j.state === "error" ? j.error : j.message, live, ...(j.failures || []), ...(j.notes || []), j.state === "error" && j.app ? `(made by app v${j.app})` : ""].filter(Boolean).join("\n"));
     const w = Math.round(j.progress * 100) + "%";
     const bar = n.querySelector(".bar i"); if (bar.style.width !== w) bar.style.width = w;
     const at = prev ? prev.nextSibling : el.firstChild;                    // keep newest-first order without re-creating nodes
@@ -374,7 +374,7 @@ $("#openFolder").onclick = () => api("/api/open-folder", {});
 async function loadStatus() {
   try { S.status = await api("/api/status"); } catch { return; }
   const st = S.status;
-  $("#ver").textContent = "v" + st.version;
+  $("#ver").textContent = "v" + st.version + (st.disk_version && st.disk_version !== st.version ? ` (v${st.disk_version} installed - restart the app)` : "");
   const ol = st.tools.ollama;
   $("#health").innerHTML = [["Video engine", st.tools.ffmpeg], ["Voice", st.tools.voice], ["AI model", ol.up && ol.models.length]]
     .map(([n, ok]) => `<div><i class="${ok ? "ok" : ""}"></i>${n}</div>`).join("");

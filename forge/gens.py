@@ -78,6 +78,26 @@ def _named(text, names):
     return max((n for n in names if norm(n) in norm(text)), key=len, default=None)
 
 
+def _squash(s):
+    """letters and digits only, unicode-folded (smart quotes, dashes, non-breaking / zero-width spaces, case all vanish)"""
+    import unicodedata
+    return re.sub(r"[^a-z0-9]+", "", unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower())
+
+
+def _exact_name(idea, names):
+    """the name an idea IS (ignoring case, spacing, punctuation, bullets, numbering, a trailing plural 's'), or the longest name it mentions; else None"""
+    key = _squash(re.sub(r"^\s*\d{1,2}[.)]\s+", "", str(idea)))
+    for n in names:
+        if key and key in (_squash(n), _squash(n) + "s", _squash(n) + "es"):
+            return n
+    return _named(idea, names) or _named(_ascii(idea), names)
+
+
+def _ascii(s):
+    import unicodedata
+    return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", unicodedata.normalize("NFKD", str(s)).replace("\u00a0", " "))
+
+
 def _unused(options, used, key):
     return [o for o in options if (key, o) not in used] or list(options)
 
@@ -152,7 +172,7 @@ def balls(params, out_dir, progress):
     out = []
     for k in range(count):
         idea = ideas[k % len(ideas)] if ideas else ""
-        exact = titles.get(_named(idea, list(titles)) or "") if idea else None      # an idea that names a simulation always gets that one
+        exact = titles.get(_exact_name(idea, list(titles)) or "") if idea else None      # an idea that names a simulation always gets that one
         hit = exact or (next((c for c in _pick_sims(idea, pool) if ("sim", c.__name__) not in used), None) if idea else None)
         if hit:
             cls = hit
@@ -165,7 +185,8 @@ def balls(params, out_dir, progress):
         if idea and batch:
             made = getattr(cls, "TITLE", cls.__name__).title()
             again = " (named twice, so the same simulation again)" if exact and ("sim", cls.__name__) in seen_before else ""
-            _note(progress, f"'{idea[:60]}': " + ((f"simulation {made}{again}" if exact else f"closest simulation is {made}") if hit else f"no unused simulation matches, made {made} instead"))
+            _note(progress, f"'{idea[:60]}': " + ((f"simulation {made}{again}" if exact else f"no simulation has this name, the closest match is {made}") if hit
+                                                  else f"no simulation matches this idea, made {made} instead"))
         theme = history.rotate("balls_theme", fx.THEME_NAMES, rng)
 
         def make(k=k, cls=cls, theme=theme):
@@ -331,7 +352,8 @@ def _themed_math(themes, count, source, pool, used, progress) -> list:
             how = "built-in puzzle" if "family" in x else "written by your AI model"
         else:
             x = builtin(dict.fromkeys(p["family"] for p in pool)) or next((p for p in pool if p not in specs), None)
-            how = f"no {'unused ' if _families_for(theme) else ''}built-in puzzle about this, made a different one instead"
+            why = ("the AI model was not available" if ai_down else "AI puzzles are turned off for this video" if source == "templates" else "the AI could not write a checked puzzle")
+            how = f"no {'unused ' if _families_for(theme) else ''}built-in puzzle about this and {why}, so a different built-in puzzle was made"
         if not x:
             break
         specs.append(x)

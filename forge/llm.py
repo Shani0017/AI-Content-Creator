@@ -62,7 +62,7 @@ def chat(prompt: str, system: str = "", json_mode: bool = False, temperature: fl
     if json_mode:
         body["format"] = "json"
     try:
-        r = requests.post(base() + "/api/chat", json=body, timeout=(CONNECT_S, timeout))
+        r = requests.post(base() + "/api/chat", json=body, timeout=(CONNECT_S, min(timeout, 120)))   # never wait longer than 2 minutes
     except requests.RequestException:
         mark_down()                                   # too slow or gone: stop waiting for it for the rest of the batch
         raise

@@ -41,7 +41,7 @@ def status():
     ol = llm.status()
     upd = updater.check() if st.get("auto_update_check") else {"available": False, "current": VERSION}
     return jsonify({
-        "version": VERSION, "update": upd, "settings": st, "pid": os.getpid(),
+        "version": VERSION, "disk_version": (ROOT / "VERSION").read_text().strip() if (ROOT / "VERSION").exists() else VERSION, "update": upd, "settings": st, "pid": os.getpid(),
         "tools": {"ffmpeg": os.path.exists(paths.FFMPEG) or bool(paths.FFMPEG), "voice": speech.models_ready()["tts"], "ollama": ol},
     })
 

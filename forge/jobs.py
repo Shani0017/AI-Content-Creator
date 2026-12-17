@@ -10,7 +10,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import ff, gens, llm, paths, reference, settings, speech
+from . import VERSION, ff, gens, llm, paths, reference, settings, speech
 
 JOBS: dict = {}
 _Q: "queue.Queue" = queue.Queue()
@@ -98,7 +98,7 @@ def poster(video: Path) -> str:
 def submit(kind: str, params: dict) -> dict:
     jid = uuid.uuid4().hex[:8]
     job = {"id": jid, "kind": kind, "params": params, "state": "queued", "progress": 0.0, "message": "Waiting in queue", "files": [], "error": "",
-           "created": time.time(), "log": []}
+           "created": time.time(), "log": [], "app": VERSION}
     with _LOCK:
         JOBS[jid] = job
     _Q.put(jid)

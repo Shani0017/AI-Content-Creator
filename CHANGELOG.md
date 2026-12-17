@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.5
+- **Satisfying Balls: an idea that is a simulation's name always gets that simulation**, however it is typed (capitals, extra spaces, bullets, numbers, quotes, trailing full stops, Windows line breaks, a plural). An idea with no matching name says so clearly and the batch carries on with the others.
+- Math & Puzzles: when no built-in puzzle fits, the queue now says why (AI turned off, AI not available, or the AI answer failed its check).
+- Local AI (Ollama): every call is capped at 2 minutes; after the first failure the rest of the batch skips the AI at once.
+- A failed job card now shows which app version made it, and the header warns if a newer version is installed but the app was not restarted (an old copy still running was why 1.7.4 fixes did not show).
+
 ## 1.7.4
 - **A failed video no longer stops the batch.** The rest keep going and the job ends with "N made, M failed: reason".
 - Job cards now show the real error first ("Type: message"), plus real progress, time elapsed, time left and last activity.
